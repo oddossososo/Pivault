@@ -39,11 +39,10 @@ function reduceTriple(P, Q, T, root) {
   return root ? { Q, T } : { P, Q, T };
 }
 
-// Chudnovsky binary splitting on [a,b). Child triples are released from
-// this frame immediately after their merged result has been constructed.
-// BigInt values are immutable; the JS engine reclaims their backing storage
-// after these references become unreachable.
-function bs(a, b, isRoot = false) {
+// Raw binary splitting does no GCD work inside the recursion. Reducing
+// thousands of intermediate triples was a major CPU cost; reduce once at
+// each completed range instead. Child references are dropped immediately.
+function bsRaw(a, b) {
   if (b - a === 1) {
     if (a === 0) return { P: 1n, Q: 1n, T: A };
     const k = BigInt(a);
@@ -51,22 +50,22 @@ function bs(a, b, isRoot = false) {
     const Q = k*k*k*C3_OVER_24;
     let T = P * (A + B*k);
     if (a & 1) T = -T;
-    return reduceTriple(P, Q, T, false);
+    return { P, Q, T };
   }
 
   const m = (a + b) >> 1;
-  let left = bs(a, m, false);
-  let right = bs(m, b, false);
-
+  let left = bsRaw(a, m);
+  let right = bsRaw(m, b);
   const Q = left.Q * right.Q;
   const T = left.T * right.Q + left.P * right.T;
-  const P = isRoot ? 0n : left.P * right.P;
-
-  // Drop child object references before the GCD pass.
+  const P = left.P * right.P;
   left = null;
   right = null;
-
-  return reduceTriple(P, Q, T, isRoot);
+  return { P, Q, T };
+}
+function bs(a, b, isRoot = false) {
+  const raw = bsRaw(a, b);
+  return reduceTriple(raw.P, raw.Q, raw.T, isRoot);
 }
 
 function chudnovskyDigits(digits) {
@@ -148,6 +147,17 @@ function decimalFractionToHex(decimalDigits, count) {
   return out;
 }
 
+// The worker cannot call requestAnimationFrame itself. The page sends a
+// resume-frame message after its next rendered frame and after saving a stage.
+let resumeFrame = null;
+self.addEventListener("message", event => {
+  if (event.data?.type === "resume-frame" && resumeFrame) {
+    const resume = resumeFrame;
+    resumeFrame = null;
+    resume();
+  }
+});
+
 self.onmessage = async (event) => {
   const m = event.data || {};
   try {
@@ -225,7 +235,9 @@ self.onmessage = async (event) => {
           completedDigits: stageTarget
         });
         completedDigits = stageTarget;
-        await new Promise(resolve => setTimeout(resolve, 0));
+        // Wait for the main thread to persist/render this 25k stage, then
+        // resume on its next requestAnimationFrame.
+        await new Promise(resolve => { resumeFrame = resolve; });
       }
       self.postMessage({ type: "generation-complete", totalDigits, ms: performance.now() - started });
     } else if (m.type === "verify") {
