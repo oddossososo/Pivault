@@ -1,0 +1,37 @@
+name: Native GMP engine
+on:
+  workflow_dispatch:
+    inputs:
+      digits:
+        description: Decimal digits to calculate
+        required: true
+        default: "1000000"
+  push:
+    paths:
+      - "tools/pi_gmp.cpp"
+      - ".github/workflows/native-gmp.yml"
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GMP
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev
+      - name: Build optimized native engine
+        run: g++ -O3 -march=native -flto -DNDEBUG -std=c++20 tools/pi_gmp.cpp -lgmpxx -lgmp -o pivault-pi
+      - name: Verify 1,000 digits
+        run: |
+          ./pivault-pi --digits 1000 --output pi-test.txt
+          test "$(head -c 52 pi-test.txt)" = "3.14159265358979323846264338327950288419716939937510"
+      - name: Run requested precision
+        if: github.event_name == 'workflow_dispatch'
+        run: ./pivault-pi --digits "${{ inputs.digits }}" --output pi-${{ inputs.digits }}.txt
+      - name: Upload native engine and optional output
+        uses: actions/upload-artifact@v4
+        with:
+          name: pivault-native-gmp
+          path: |
+            pivault-pi
+            pi-${{ inputs.digits }}.txt
+          if-no-files-found: ignore
+          retention-days: 7
