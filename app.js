@@ -271,9 +271,9 @@ function render() {
   $("pib").textContent = (bytesFor(digits)/Math.pow(1024,5)).toExponential(2)+" PiB";
   const output = $("digits");
   output.replaceChildren();
-  // Keep the displayed number continuous, but append it in 250-character
-  // pieces so the browser does not need one enormous text-node operation.
-  for (let start = 0; start < digits.length; start += 250) {
+  // The compact cache stores digits only; show π in normal decimal notation.
+  output.appendChild(document.createTextNode("3."));
+  for (let start = 1; start < digits.length; start += 250) {
     output.appendChild(document.createTextNode(digits.slice(start, start + 250)));
   }
 }
@@ -327,7 +327,7 @@ document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
 $("customGenerate").addEventListener("click", () => generate($("batchSize").value));
 $("copyDigits").addEventListener("click", async () => {
-  const value = digits;
+  const value = digits[0] + "." + digits.slice(1);
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(value);
@@ -402,11 +402,17 @@ function showMatch() {
   const position=at===0 ? "integer digit 3" : at;
   $("result").textContent=`Match ${matchIndex+1} of ${matches.length} · decimal position ${position} (3. excluded; first digit after decimal is position 1).`;
   const start=Math.max(0, at-80), end=Math.min(digits.length, at+q.length+120);
+  const displaySlice = (from, to) => {
+    if (from >= to) return "";
+    if (from === 0) return digits.slice(0, 1) + (to > 1 ? "." : "") + digits.slice(1, to);
+    if (from === 1) return "." + digits.slice(1, to);
+    return digits.slice(from, to);
+  };
   $("digits").replaceChildren();
-  $("digits").append(document.createTextNode(digits.slice(0,start)));
+  $("digits").append(document.createTextNode(displaySlice(start, at)));
   const mark=document.createElement("mark");
   mark.textContent=digits.slice(at,at+q.length);
-  $("digits").append(mark, document.createTextNode(digits.slice(at+q.length,end)));
+  $("digits").append(mark, document.createTextNode(displaySlice(at+q.length,end)));
   mark.scrollIntoView({behavior:"smooth",block:"center",inline:"nearest"});
 }
 $("find").addEventListener("click",()=>runSearch(true));
