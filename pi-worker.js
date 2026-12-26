@@ -249,7 +249,9 @@ self.onmessage = async (event) => {
         const factor = 10n ** BigInt(addedDigits);
         const nextScale = scale;
         const radicand = 10005n * nextScale * nextScale;
-        let root = saved.sqrtRoot * factor;
+        // (oldRoot + 1) * factor is a strict upper bound because the
+        // previous fixed-point root was rounded down by less than one unit.
+        let root = (saved.sqrtRoot + 1n) * factor;
         for (;;) {
           const next = (root + radicand / root) >> 1n;
           if (next >= root) break;
