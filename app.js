@@ -76,7 +76,7 @@ function getWorker() {
       render();
       setBusy(false);
       setStatus(`Generated ${m.digits.length.toLocaleString()} digits in ${m.ms.toFixed(0)} ms. Cache: ${storage}.`);
-      if (lastQuery) runSearch(false);
+      if (lastQuery) runSearch(true);
     } else if (m.type === "verified") {
       setBusy(false);
       const good = m.bellardMatch && m.bbpMatch;
