@@ -1,11 +1,169 @@
-const CHUNK=250, LIMIT=5000, STORE="pivault-digits-v1";const $=id=>document.getElementById(id);
-let digits="3",worker=null,busy=false;
-try{const saved=localStorage.getItem(STORE);if(saved&&/^3[0-9]*$/.test(saved))digits=saved.slice(0,LIMIT+1);}catch{}
-function render(){$("count").textContent=digits.length.toLocaleString();$("position").textContent="1–"+digits.length.toLocaleString();$("digits").innerHTML=digits[0]+'<span class="dot">.</span>'+digits.slice(1).replace(/(.{50})/g,"$1 ");$("more").disabled=busy||digits.length-1>=LIMIT;$("more").textContent=digits.length-1>=LIMIT?"Prototype limit reached":"Generate next 250 digits";}
-function setStatus(s){$("status").textContent=s;}
-function startWorker(){if(worker)return;worker=new Worker("pi-worker.js");worker.onmessage=e=>{const m=e.data;if(m.type==="chunk"){digits+=m.digits;try{localStorage.setItem(STORE,digits)}catch{}render();}if(m.type==="done"){busy=false;render();setStatus("Generated "+(digits.length-1).toLocaleString()+" digits after the decimal point. Cached locally.");}if(m.type==="error"){busy=false;render();setStatus(m.message);}};worker.onerror=()=>{busy=false;render();setStatus("Worker error. Refresh the page and try again.");};}
-function generate(){if(busy||digits.length-1>=LIMIT)return;busy=true;render();setStatus("Calculating the next chunk in the background…");startWorker();worker.postMessage({type:"generate",count:Math.min(CHUNK,LIMIT-(digits.length-1)),already:digits.length-1});}
-$("more").addEventListener("click",generate);
-$("reset").addEventListener("click",()=>{if(busy)return;digits="3";try{localStorage.removeItem(STORE)}catch{}if(worker){worker.terminate();worker=null;}render();setStatus("Local cache cleared.");$("result").textContent="Search checks digits already generated on this device.";});
-$("find").addEventListener("click",()=>{const q=$("needle").value.trim();if(!/^\\d+$/.test(q)){$("result").textContent="Enter a sequence containing digits only.";return;}const at=digits.indexOf(q);$("result").textContent=at<0?"No match in the "+(digits.length-1).toLocaleString()+" generated decimal digits. Generate more and search again.":"Found at digit position "+(at+1)+" (decimal point excluded).";});
-$("needle").addEventListener("keydown",e=>{if(e.key==="Enter")$("find").click()});render();
+const $ = id => document.getElementById(id);
+const STORE = "pivault-chudnovsky-v2";
+const DB_NAME = "pivault-cache", DB_STORE = "digits";
+let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "";
+let pendingStarted = 0;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    if (!("indexedDB" in window)) return reject(new Error("IndexedDB unavailable"));
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function loadCache() {
+  try {
+    const saved = localStorage.getItem(STORE);
+    if (saved && /^3[0-9]*$/.test(saved)) return saved;
+  } catch {}
+  try {
+    const db = await openDB();
+    const value = await new Promise((resolve, reject) => {
+      const r = db.transaction(DB_STORE).objectStore(DB_STORE).get("digits");
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    db.close();
+    if (typeof value === "string" && /^3[0-9]*$/.test(value)) return value;
+  } catch {}
+  return "3";
+}
+async function saveCache() {
+  try { localStorage.setItem(STORE, digits); return "localStorage"; }
+  catch {}
+  try {
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      tx.objectStore(DB_STORE).put(digits, "digits");
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    });
+    db.close(); return "IndexedDB";
+  } catch { return "memory only (browser storage quota reached)"; }
+}
+function setStatus(text) { $("status").textContent = text; }
+function setBusy(value) {
+  busy = value;
+  document.querySelectorAll("button").forEach(b => {
+    if (b.id !== "reset") b.disabled = value;
+  });
+}
+function bytesFor(text) { return new Blob([text]).size; }
+function formatBytes(n) {
+  if (n < 1024) return n + " B";
+  const units = ["KB","MB","GB","TB","PB","PiB"];
+  let v=n, i=-1; do { v/=1024; i++; } while(v>=1024 && i<units.length-1);
+  return v.toFixed(2)+" "+units[i];
+}
+function render() {
+  $("count").textContent = (digits.length-1).toLocaleString();
+  $("position").textContent = digits.length > 1 ? "1–"+(digits.length-1).toLocaleString() : "—";
+  $("storage").textContent = formatBytes(bytesFor(digits));
+  $("pib").textContent = (bytesFor(digits)/Math.pow(1024,5)).toExponential(2)+" PiB";
+  const body = digits.slice(1);
+  $("digits").textContent = "3.";
+  $("digits").append(document.createTextNode(body.replace(/(.{60})/g, "$1 ")));
+}
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker("pi-worker.js");
+  worker.onmessage = async ({data:m}) => {
+    if (m.type === "generated") {
+      digits += m.digits;
+      const storage = await saveCache();
+      render();
+      setBusy(false);
+      setStatus(`Generated ${m.digits.length.toLocaleString()} digits in ${m.ms.toFixed(0)} ms. Cache: ${storage}.`);
+      if (lastQuery) runSearch(false);
+    } else if (m.type === "verified") {
+      setBusy(false);
+      const good = m.bellardMatch && m.bbpMatch;
+      $("verifyBadge").textContent = good ? "✓ Checks passed" : "⚠ Mismatch";
+      $("verifyBadge").className = good ? "badge good" : "badge bad";
+      $("verifyResult").textContent =
+        `Bellard: ${m.bellardMatch ? "match" : "MISMATCH"} (${m.checkedDecimalDigits} decimal digits). BBP leading hex: ${m.bbp}; converted: ${m.converted}; ${m.bbpMatch ? "match" : "MISMATCH"}. ${m.ms.toFixed(0)} ms.`;
+    } else if (m.type === "error") {
+      setBusy(false); setStatus(m.message); $("verifyResult").textContent = m.message;
+    }
+  };
+  worker.onerror = () => { setBusy(false); setStatus("Worker failed. Refresh and try again."); };
+  return worker;
+}
+function generate(amount) {
+  if (busy) return;
+  const n = Number(amount);
+  if (!Number.isSafeInteger(n) || n < 1 || n > 1000000) {
+    setStatus("Choose a batch from 1 to 1,000,000 digits.");
+    return;
+  }
+  const already = digits.length - 1, totalDigits = already + n;
+  pendingStarted = performance.now();
+  setBusy(true);
+  setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
+  getWorker().postMessage({type:"generate", totalDigits, already});
+}
+document.querySelectorAll("[data-add]").forEach(button =>
+  button.addEventListener("click", () => generate(Number(button.dataset.add))));
+$("customGenerate").addEventListener("click", () => generate($("batchSize").value));
+$("batchSize").addEventListener("keydown", e => { if(e.key==="Enter") generate($("batchSize").value); });
+$("verify").addEventListener("click", () => {
+  if (busy) return;
+  setBusy(true); $("verifyBadge").textContent="Checking…";
+  $("verifyBadge").className="badge";
+  $("verifyResult").textContent="Running independent checks in the worker…";
+  getWorker().postMessage({type:"verify", digits});
+});
+$("reset").addEventListener("click", async () => {
+  if (busy) return;
+  digits="3"; matches=[]; matchIndex=-1; lastQuery="";
+  try { localStorage.removeItem(STORE); } catch {}
+  try { const db=await openDB(); await new Promise(resolve=>{
+    const tx=db.transaction(DB_STORE,"readwrite"); tx.objectStore(DB_STORE).delete("digits"); tx.oncomplete=resolve;
+  }); db.close(); } catch {}
+  $("result").textContent="Cache cleared.";
+  render(); setStatus("Local cache cleared.");
+});
+function normalizeQuery(raw) {
+  const q=raw.replace(/\s+/g,"");
+  if (q.startsWith("3.")) return q.slice(2);
+  return q;
+}
+function runSearch(reset=true) {
+  const q=normalizeQuery($("needle").value);
+  if (!q || !/^\d+$/.test(q)) {
+    $("result").textContent="Enter a non-empty sequence containing only digits 0–9 (optionally starting with 3.).";
+    return;
+  }
+  if (reset || q!==lastQuery) { matches=[]; matchIndex=-1; lastQuery=q; }
+  if (!matches.length) {
+    let from=0, at;
+    while ((at=digits.indexOf(q, from)) !== -1) { matches.push(at); from=at+1; }
+  }
+  if (!matches.length) {
+    $("result").textContent=`No match in ${(digits.length-1).toLocaleString()} generated decimal digits.`;
+    $("moreSearch").hidden=false;
+    $("moreSearch").onclick=()=>generate(Math.max(1000, Number($("batchSize").value)||1000));
+    return;
+  }
+  $("moreSearch").hidden=true;
+  matchIndex=0; showMatch();
+}
+function showMatch() {
+  const at=matches[matchIndex], q=lastQuery;
+  const position=at===0 ? "integer digit 3" : at;
+  $("result").textContent=`Match ${matchIndex+1} of ${matches.length} · decimal position ${position} (3. excluded; first digit after decimal is position 1).`;
+  const start=Math.max(0, at-80), end=Math.min(digits.length, at+q.length+120);
+  $("digits").replaceChildren();
+  $("digits").append(document.createTextNode(digits.slice(0,start)));
+  const mark=document.createElement("mark");
+  mark.textContent=digits.slice(at,at+q.length);
+  $("digits").append(mark, document.createTextNode(digits.slice(at+q.length,end)));
+  mark.scrollIntoView({behavior:"smooth",block:"center",inline:"nearest"});
+}
+$("find").addEventListener("click",()=>runSearch(true));
+$("needle").addEventListener("keydown",e=>{if(e.key==="Enter")runSearch(true);});
+$("next").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex+1)%matches.length;showMatch();}});
+$("previous").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex-1+matches.length)%matches.length;showMatch();}});
+(async()=>{digits=await loadCache();render();setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits.`);})();
