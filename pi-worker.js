@@ -16,8 +16,34 @@ function isqrt(n) {
   }
 }
 
-// Chudnovsky binary splitting on [a,b).
-function bs(a, b) {
+// Exact common-factor reduction. Dividing P, Q and T by the same
+// positive factor preserves the represented Chudnovsky ratio and recurrence.
+function gcdBigInt(a, b) {
+  if (a < 0n) a = -a;
+  if (b < 0n) b = -b;
+  while (b !== 0n) {
+    const r = a % b;
+    a = b;
+    b = r;
+  }
+  return a;
+}
+function reduceTriple(P, Q, T, root) {
+  // At the root P is not used by the final pi formula, so avoid building it.
+  const g = root ? gcdBigInt(Q, T) : gcdBigInt(gcdBigInt(P, Q), T);
+  if (g > 1n) {
+    Q /= g;
+    T /= g;
+    if (!root) P /= g;
+  }
+  return root ? { Q, T } : { P, Q, T };
+}
+
+// Chudnovsky binary splitting on [a,b). Child triples are released from
+// this frame immediately after their merged result has been constructed.
+// BigInt values are immutable; the JS engine reclaims their backing storage
+// after these references become unreachable.
+function bs(a, b, isRoot = false) {
   if (b - a === 1) {
     if (a === 0) return { P: 1n, Q: 1n, T: A };
     const k = BigInt(a);
@@ -25,21 +51,28 @@ function bs(a, b) {
     const Q = k*k*k*C3_OVER_24;
     let T = P * (A + B*k);
     if (a & 1) T = -T;
-    return { P, Q, T };
+    return reduceTriple(P, Q, T, false);
   }
+
   const m = (a + b) >> 1;
-  const L = bs(a, m), R = bs(m, b);
-  return {
-    P: L.P * R.P,
-    Q: L.Q * R.Q,
-    T: L.T * R.Q + L.P * R.T
-  };
+  let left = bs(a, m, false);
+  let right = bs(m, b, false);
+
+  const Q = left.Q * right.Q;
+  const T = left.T * right.Q + left.P * right.T;
+  const P = isRoot ? 0n : left.P * right.P;
+
+  // Drop child object references before the GCD pass.
+  left = null;
+  right = null;
+
+  return reduceTriple(P, Q, T, isRoot);
 }
 
 function chudnovskyDigits(digits) {
   if (!Number.isSafeInteger(digits) || digits < 1) throw new Error("Invalid precision");
   const terms = Math.ceil(digits / 14.1816474627) + 2;
-  const { Q, T } = bs(0, terms);
+  const { Q, T } = bs(0, terms, true);
   const scaleDigits = digits + GUARD;
   const scale = 10n ** BigInt(scaleDigits);
   const sqrt10005 = isqrt(10005n * scale * scale);
