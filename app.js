@@ -385,6 +385,7 @@ async function setTotalDigits(target) {
     render();
     await clearSplitCheckpoint();
     await writeIndexedCache(digits);
+    await clearGenerationChunks();
     try { localStorage.removeItem(STORE); } catch {}
     const packed = packPi19(digits);
     cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
@@ -447,9 +448,8 @@ function render() {
   output.replaceChildren();
   // The compact cache stores digits only; show π in normal decimal notation.
   output.appendChild(document.createTextNode("3."));
-  for (let start = 1; start < digits.length; start += 250) {
-    output.appendChild(document.createTextNode(digits.slice(start, start + 250)));
-  }
+  // One text node avoids thousands of tiny DOM nodes on large prefixes.
+  if (digits.length > 1) output.appendChild(document.createTextNode(digits.slice(1)));
 }
 function getWorker() {
   if (worker) return worker;
