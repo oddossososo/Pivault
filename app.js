@@ -7,10 +7,26 @@ let pendingStarted = 0;
 function openDB() {
   return new Promise((resolve, reject) => {
     if (!("indexedDB" in window)) return reject(new Error("IndexedDB unavailable"));
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => req.result.createObjectStore(DB_STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) {
+        if (value && typeof value.close === "function") value.close();
+        return;
+      }
+      settled = true;
+      clearTimeout(timeout);
+      fn(value);
+    };
+    const timeout = setTimeout(() => finish(reject, new Error("IndexedDB open timed out")), 2500);
+    let req;
+    try { req = indexedDB.open(DB_NAME, 1); }
+    catch (error) { finish(reject, error); return; }
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(DB_STORE)) req.result.createObjectStore(DB_STORE);
+    };
+    req.onsuccess = () => finish(resolve, req.result);
+    req.onerror = () => finish(reject, req.error || new Error("IndexedDB could not be opened"));
+    req.onblocked = () => finish(reject, new Error("IndexedDB is blocked by another tab"));
   });
 }
 async function loadCache() {
