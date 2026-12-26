@@ -25,7 +25,11 @@ Then open http://localhost:8000.
 
 ## Important limits
 
-This is a working starter, not a trillion-digit π service. The current spigot algorithm is intended only for a small demonstration range. It cannot jump directly to an arbitrary decimal position, and searching only checks the locally generated range. Reaching hundreds of trillions of decimal digits requires major algorithmic and compute infrastructure; generating on demand reduces stored data but does not remove the computation cost.
+This is a working starter, not a trillion-digit π service. The current spigot algorithm is intended only for a small demonstration range. It cannot jump directly to an arbitrary decimal position, and searching only checks the locally generated range. Reaching hundreds of trillions of decimal digits requires major algorithm and compute infrastructure; generating on demand reduces stored data but does not remove the computation cost.
+
+## HPC architecture
+
+The record-scale C++20 computing blueprint is documented in [docs/HPC-ARCHITECTURE.md](docs/HPC-ARCHITECTURE.md). It covers Chudnovsky binary splitting, multiplication backends, out-of-core storage, checkpoint recovery, and independent verification. It is a design plan, not an implemented or running trillion-digit engine.
 
 ## Deploy
 
