@@ -36,55 +36,132 @@ function withTimeout(promise, ms, message) {
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })
   ]).finally(() => clearTimeout(timer));
 }
+
+// PI19LE01: 32-byte header followed by little-endian uint64 base-10^19 chunks.
+// The decimal point is metadata (integerDigits); chunks contain digits only.
+const PI19_MAGIC = "PI19LE01";
+const PI19_BASE = 10000000000000000000n;
+function packPi19(decimalDigits) {
+  if (typeof decimalDigits !== "string" || !/^3[0-9]*$/.test(decimalDigits))
+    throw new Error("Invalid π digit sequence");
+  const count = Math.ceil(decimalDigits.length / 19);
+  const firstDigits = decimalDigits.length % 19 || 19;
+  const bytes = new ArrayBuffer(32 + count * 8);
+  const view = new DataView(bytes);
+  for (let i = 0; i < 8; i++) view.setUint8(i, PI19_MAGIC.charCodeAt(i));
+  view.setBigUint64(8, BigInt(count), true);
+  view.setBigUint64(16, BigInt(firstDigits), true);
+  view.setBigUint64(24, 1n, true);
+  let offset = 32, at = 0;
+  for (let i = 0; i < count; i++) {
+    const width = i === 0 ? firstDigits : 19;
+    const value = BigInt(decimalDigits.slice(at, at + width));
+    if (value >= PI19_BASE) throw new Error("Decimal chunk overflow");
+    view.setBigUint64(offset, value, true);
+    offset += 8;
+    at += width;
+  }
+  return bytes;
+}
+function unpackPi19(bytes) {
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength < 40)
+    throw new Error("Invalid packed cache");
+  const view = new DataView(bytes);
+  for (let i = 0; i < 8; i++)
+    if (view.getUint8(i) !== PI19_MAGIC.charCodeAt(i))
+      throw new Error("Unknown packed cache format");
+  const count = Number(view.getBigUint64(8, true));
+  const firstDigits = Number(view.getBigUint64(16, true));
+  const integerDigits = Number(view.getBigUint64(24, true));
+  if (!Number.isSafeInteger(count) || count < 1 || firstDigits < 1 ||
+      firstDigits > 19 || integerDigits !== 1 ||
+      bytes.byteLength !== 32 + count * 8)
+    throw new Error("Corrupt packed cache header");
+  const total = firstDigits + (count - 1) * 19;
+  if (!Number.isSafeInteger(total)) throw new Error("Cache is too large for this browser");
+  const parts = new Array(count);
+  let offset = 32;
+  for (let i = 0; i < count; i++) {
+    const width = i === 0 ? firstDigits : 19;
+    const value = view.getBigUint64(offset, true);
+    if (value >= PI19_BASE) throw new Error("Corrupt decimal chunk");
+    parts[i] = value.toString().padStart(width, "0");
+    offset += 8;
+  }
+  const result = parts.join("");
+  if (result.length !== total || !/^3[0-9]*$/.test(result))
+    throw new Error("Packed cache validation failed");
+  return result;
+}
 async function readIndexedCache() {
   const db = await openDB();
   try {
-    return await withTimeout(new Promise((resolve, reject) => {
+    const packed = await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try { tx = db.transaction(DB_STORE, "readonly"); }
+      catch (error) { reject(error); return; }
+      const request = tx.objectStore(DB_STORE).get("pi19");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Packed cache read failed"));
+      tx.onabort = () => reject(tx.error || new Error("Packed cache read aborted"));
+    }), 8000, "Packed cache read timed out");
+    if (packed instanceof ArrayBuffer) return unpackPi19(packed);
+    // Compatibility with the previous plain-string IndexedDB cache.
+    if (typeof packed === "string" && /^3[0-9]*$/.test(packed)) return packed;
+    const legacy = await new Promise((resolve, reject) => {
       let tx;
       try { tx = db.transaction(DB_STORE, "readonly"); }
       catch (error) { reject(error); return; }
       const request = tx.objectStore(DB_STORE).get("digits");
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error("Cache read failed"));
-      tx.onabort = () => reject(tx.error || new Error("Cache read was aborted"));
-    }), 4000, "IndexedDB read timed out");
+      request.onerror = () => reject(request.error || new Error("Legacy cache read failed"));
+      tx.onabort = () => reject(tx.error || new Error("Legacy cache read aborted"));
+    });
+    return typeof legacy === "string" && /^3[0-9]*$/.test(legacy) ? legacy : "3";
   } finally { db.close(); }
 }
 async function loadCache() {
-  let local = "3", indexed = "3";
   try {
-    const saved = localStorage.getItem(STORE);
-    if (typeof saved === "string" && /^3[0-9]*$/.test(saved)) local = saved;
+    const cached = await readIndexedCache();
+    if (cached.length > 1) return cached;
   } catch {}
+  // One-time migration from the old localStorage string cache.
   try {
-    const value = await readIndexedCache();
-    if (typeof value === "string" && /^3[0-9]*$/.test(value)) indexed = value;
+    const legacy = localStorage.getItem(STORE);
+    if (typeof legacy === "string" && /^3[0-9]*$/.test(legacy)) {
+      try {
+        await writeIndexedCache(legacy);
+        localStorage.removeItem(STORE);
+      } catch {}
+      return legacy;
+    }
   } catch {}
-  return indexed.length > local.length ? indexed : local;
+  return "3";
 }
 async function writeIndexedCache(value) {
+  const packed = packPi19(value);
   const db = await openDB();
   try {
     await withTimeout(new Promise((resolve, reject) => {
       let tx;
       try {
         tx = db.transaction(DB_STORE, "readwrite");
-        tx.objectStore(DB_STORE).put(value, "digits");
+        tx.objectStore(DB_STORE).put(packed, "pi19");
       } catch (error) { reject(error); return; }
       tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error || new Error("Cache write failed"));
-      tx.onabort = () => reject(tx.error || new Error("Cache write was aborted"));
-    }), 6000, "IndexedDB write timed out");
+      tx.onerror = () => reject(tx.error || new Error("Packed cache write failed"));
+      tx.onabort = () => reject(tx.error || new Error("Packed cache write aborted"));
+    }), 12000, "Packed cache write timed out");
   } finally { db.close(); }
 }
 async function saveCache() {
-  let localSaved = false, indexedSaved = false;
-  try { localStorage.setItem(STORE, digits); localSaved = true; } catch {}
-  try { await writeIndexedCache(digits); indexedSaved = true; } catch {}
-  if (indexedSaved && localSaved) return "localStorage + IndexedDB";
-  if (indexedSaved) return "IndexedDB";
-  if (localSaved) return "localStorage";
-  return "memory only (browser storage unavailable or full)";
+  try {
+    await writeIndexedCache(digits);
+    try { localStorage.removeItem(STORE); } catch {}
+    return "packed IndexedDB (base-10^19)";
+  } catch (error) {
+    return "memory only — packed cache could not be saved";
+  }
 }
 function setStatus(text) { $("status").textContent = text; }
 function setBusy(value) {
@@ -93,7 +170,7 @@ function setBusy(value) {
     b.disabled = value;
   });
 }
-function bytesFor(text) { return new Blob([text]).size; }
+function bytesFor(text) { return 32 + Math.ceil(text.length / 19) * 8; }
 function formatBytes(n) {
   if (n < 1024) return n + " B";
   const units = ["KB","MB","GB","TB","PB","PiB"];
