@@ -458,7 +458,8 @@ function getWorker() {
   let checkpointSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
     if (m.type === "term-progress") {
-      setStatus(`Chudnovsky terms: ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} (${m.addedTerms.toLocaleString()} new terms); calculating one large balanced batch…`);
+      const termLine = $("termProgress");
+      if (termLine) termLine.textContent = `TERMS ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} · ${m.addedTerms.toLocaleString()} new terms`;
     } else if (m.type === "checkpoint-progress") {
       // Keep the newest checkpoint in memory; it is persisted atomically with
       // the corresponding output chunk, avoiding a duplicate IndexedDB write.
