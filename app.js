@@ -5,7 +5,7 @@ const CLOUD_API_KEY = "sb_publishable_iCVJEA_Gv4RT1denBafvfQ_XrC8G6Sp";
 const CLOUD_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFtdWR3eWNtYXRwcHdqZ3loeHd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgyNzU1MTAsImV4cCI6MjExMzg1MTUxMH0.eQ0OmSUHPS-ADXVHPmbtkJV-HmU-zX7Z1cwybWAfjxA";
 const DB_NAME = "pivault-cache", DB_STORE = "digits";
 let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "", checkpoint = null;
-let pendingStarted = 0;
+let pendingStarted = 0, pendingAmount = 0;
 let cacheRevision = 0;
 let cloudSaveQueue = Promise.resolve();
 
@@ -499,7 +499,10 @@ function getWorker() {
       } catch (error) { storage += ": " + (error?.message || String(error)); }
       render();
       setBusy(false);
-      setStatus(`Generated ${(digits.length-1).toLocaleString()} decimal digits in ${m.ms.toFixed(0)} ms. Checkpoint reused and incremental progress saved. ${storage}.`);
+      const elapsedSeconds = Math.max((performance.now() - pendingStarted) / 1000, 0.001);
+      const digitsPerSecond = Math.round(pendingAmount / elapsedSeconds);
+      $("speed").textContent = digitsPerSecond.toLocaleString() + " digits/s";
+      setStatus(`Generated ${(digits.length-1).toLocaleString()} decimal digits. Worker compute: ${m.ms.toFixed(0)} ms; end-to-end: ${elapsedSeconds.toFixed(2)} s (${digitsPerSecond.toLocaleString()} digits/s). Checkpoint reused and incremental progress saved. ${storage}.`);
       if (lastQuery) runSearch(true);
     } else if (m.type === "generated") {
       digits += m.digits;
@@ -531,6 +534,7 @@ function generate(amount) {
   }
   const already = digits.length - 1, totalDigits = already + n;
   pendingStarted = performance.now();
+  pendingAmount = n;
   setBusy(true);
   setStatus(`Adding ${n.toLocaleString()} digits: ${already.toLocaleString()} → ${totalDigits.toLocaleString()} total. Calculating with Chudnovsky…`);
   getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, baseDigits:digits});
