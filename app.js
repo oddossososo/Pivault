@@ -160,27 +160,101 @@ async function writeSplitCheckpoint(value) {
   } finally { db.close(); }
 }
 async function loadCache() {
+  let base = "3";
   try {
     const cached = await readIndexedCache();
-    if (cached.digits.length > 1) {
-      if (!cached.packed) {
-        try { await writeIndexedCache(cached.digits); } catch {}
-      }
-      return cached.digits;
+    base = cached.digits;
+    if (cached.digits.length > 1 && !cached.packed) {
+      try { await writeIndexedCache(cached.digits); } catch {}
     }
+  } catch {}
+  // Recover completed generation chunks after a tab/browser interruption.
+  try {
+    const db = await openDB();
+    try {
+      const recovered = await withTimeout(new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_STORE, "readonly");
+        const store = tx.objectStore(DB_STORE);
+        const baseReq = store.get("generation-base");
+        const keysReq = store.getAllKeys();
+        const valuesReq = store.getAll();
+        tx.oncomplete = () => {
+          const savedBase = baseReq.result;
+          if (typeof savedBase !== "string" || !/^3[0-9]*$/.test(savedBase)) {
+            resolve(null); return;
+          }
+          const chunks = [];
+          for (let i = 0; i < keysReq.result.length; i++) {
+            const key = keysReq.result[i];
+            if (typeof key === "string" && key.startsWith("pi-chunk-")) {
+              chunks.push([Number(key.slice(9)), valuesReq.result[i]]);
+            }
+          }
+          chunks.sort((a,b) => a[0]-b[0]);
+          let value = savedBase;
+          for (const [offset, chunk] of chunks) {
+            if (offset !== value.length || typeof chunk !== "string" || !/^\d+$/.test(chunk)) break;
+            value += chunk;
+          }
+          resolve(value);
+        };
+        tx.onerror = () => reject(tx.error || new Error("Chunk recovery failed"));
+        tx.onabort = () => reject(tx.error || new Error("Chunk recovery aborted"));
+      }), 12000, "Chunk recovery timed out");
+      if (typeof recovered === "string" && recovered.length >= base.length) base = recovered;
+    } finally { db.close(); }
   } catch {}
   // One-time migration from the old localStorage string cache.
+  if (base === "3") {
+    try {
+      const legacy = localStorage.getItem(STORE);
+      if (typeof legacy === "string" && /^3[0-9]*$/.test(legacy)) {
+        try { await writeIndexedCache(legacy); localStorage.removeItem(STORE); } catch {}
+        return legacy;
+      }
+    } catch {}
+  }
+  return base;
+}
+async function persistGenerationChunk(baseDigits, start, chunk, savedCheckpoint) {
+  const db = await openDB();
   try {
-    const legacy = localStorage.getItem(STORE);
-    if (typeof legacy === "string" && /^3[0-9]*$/.test(legacy)) {
+    await withTimeout(new Promise((resolve, reject) => {
+      let tx;
       try {
-        await writeIndexedCache(legacy);
-        localStorage.removeItem(STORE);
-      } catch {}
-      return legacy;
-    }
-  } catch {}
-  return "3";
+        tx = db.transaction(DB_STORE, "readwrite");
+        const store = tx.objectStore(DB_STORE);
+        const baseReq = store.get("generation-base");
+        baseReq.onsuccess = () => {
+          if (baseReq.result === undefined) store.put(baseDigits, "generation-base");
+        };
+        store.put(chunk, "pi-chunk-" + String(start).padStart(12, "0"));
+        store.put(savedCheckpoint, "split-checkpoint");
+      } catch (error) { reject(error); return; }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Incremental chunk save failed"));
+      tx.onabort = () => reject(tx.error || new Error("Incremental chunk save aborted"));
+    }), 15000, "Incremental chunk save timed out");
+  } finally { db.close(); }
+}
+async function clearGenerationChunks() {
+  const db = await openDB();
+  try {
+    await withTimeout(new Promise((resolve, reject) => {
+      const tx = db.transaction(DB_STORE, "readwrite");
+      const store = tx.objectStore(DB_STORE);
+      const keys = store.getAllKeys();
+      keys.onsuccess = () => {
+        for (const key of keys.result) {
+          if (key === "generation-base" || (typeof key === "string" && key.startsWith("pi-chunk-")))
+            store.delete(key);
+        }
+      };
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Chunk cleanup failed"));
+      tx.onabort = () => reject(tx.error || new Error("Chunk cleanup aborted"));
+    }), 15000, "Chunk cleanup timed out");
+  } finally { db.close(); }
 }
 async function writeIndexedCache(value) {
   const packed = packPi19(value);
@@ -380,23 +454,38 @@ function render() {
 function getWorker() {
   if (worker) return worker;
   worker = new Worker("pi-worker.js");
+  let chunkSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
-    if (m.type === "generated") {
+    if (m.type === "generated-chunk") {
+      const start = digits.length;
       digits += m.digits;
       checkpoint = m.checkpoint || checkpoint;
-      let checkpointStatus = "checkpoint kept in memory";
-      try {
-        if (checkpoint) {
-          await writeSplitCheckpoint(checkpoint);
-          checkpointStatus = "split checkpoint saved";
-        }
-      } catch { checkpointStatus = "checkpoint not saved (next reload may need a one-time rebuild)"; }
+      render();
+      setStatus(`Generating… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%). Saving progress locally.`);
+      const baseSnapshot = m.baseDigits;
+      chunkSaveQueue = chunkSaveQueue.then(() =>
+        persistGenerationChunk(baseSnapshot, start, m.digits, checkpoint)
+      ).catch(error => {
+        setStatus("Generation continues, but incremental save failed: " + (error?.message || String(error)));
+      });
+    } else if (m.type === "generation-complete") {
+      await chunkSaveQueue;
       let storage = "local cache save failed";
-      try { storage = await saveCache(); } catch (error) { storage += ": " + (error?.message || String(error)); }
+      try {
+        storage = await saveCache();
+        await clearGenerationChunks();
+      } catch (error) { storage += ": " + (error?.message || String(error)); }
       render();
       setBusy(false);
-      setStatus(`Generated ${m.digits.length.toLocaleString()} new digits in ${m.ms.toFixed(0)} ms. ${checkpointStatus}. ${storage}.`);
+      setStatus(`Generated ${(digits.length-1).toLocaleString()} decimal digits in ${m.ms.toFixed(0)} ms. Checkpoint reused and incremental progress saved. ${storage}.`);
       if (lastQuery) runSearch(true);
+    } else if (m.type === "generated") {
+      digits += m.digits;
+      checkpoint = m.checkpoint || checkpoint;
+      let storage = "local cache save failed";
+      try { storage = await saveCache(); } catch (error) { storage += ": " + (error?.message || String(error)); }
+      render(); setBusy(false);
+      setStatus(`Generated ${m.digits.length.toLocaleString()} new digits. ${storage}.`);
     } else if (m.type === "verified") {
       setBusy(false);
       const good = m.bellardMatch && m.bbpMatch;
@@ -422,7 +511,7 @@ function generate(amount) {
   pendingStarted = performance.now();
   setBusy(true);
   setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
-  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint});
+  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, chunkSize:50000});
 }
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
