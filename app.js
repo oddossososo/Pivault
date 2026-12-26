@@ -252,6 +252,7 @@ async function clearLocalCache() {
         const store = tx.objectStore(DB_STORE);
         store.clear();
         store.put(packPi19("31"), "pi19");
+        store.put(null, "split-checkpoint");
       } catch (error) { reject(error); return; }
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error("Cache clear failed"));
@@ -264,53 +265,77 @@ async function resetPiCache() {
   if (busy) return;
   if (!window.confirm("Clear all generated π digits and reset the local and cloud caches to 1 decimal digit (3.1)?")) return;
   setBusy(true);
+  cacheRevision++;
+  digits = "31";
+  checkpoint = null;
+  matches = [];
+  matchIndex = -1;
+  lastQuery = "";
+  render();
+  setStatus("Clearing local cache and replacing the cloud backup…");
   try {
-    digits = "31";
-    checkpoint = null;
-    matches = [];
-    matchIndex = -1;
-    lastQuery = "";
-    cacheRevision++;
     await clearLocalCache();
-    await writeSplitCheckpoint(null).catch(() => {});
     const packed = packPi19("31");
     cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
-    await cloudSaveQueue;
-    render();
-    setStatus("Cache cleared. PiVault is reset to 1 decimal digit (3.1). Local and Sydney cloud backups now contain 3.1.");
+    const result = await cloudSaveQueue;
+    if (Number(result.digits) !== 1 && Number(result.decimal_digits) !== 1)
+      throw new Error("Cloud accepted the upload but did not confirm the expected digit count");
+    setStatus("Cache cleared. Local and Sydney cloud backups now contain exactly 3.1.");
   } catch (error) {
-    render();
-    setStatus("Local cache reset; cloud reset may have failed: " + (error?.message || String(error)));
+    setStatus("Local cache is reset to 3.1, but cloud reset failed: " + (error?.message || String(error)));
   } finally { setBusy(false); }
 }
 async function setTotalDigits(target) {
   if (busy) return;
-  const desired = Number(target);
+  const raw = String(target ?? "").trim();
+  const desired = raw === "" ? NaN : Number(raw);
   if (!Number.isSafeInteger(desired) || desired < 0 || desired > 100000000) {
-    setStatus("Set a total from 0 to 100,000,000 decimal digits.");
+    setStatus("Enter a whole number from 0 to 100,000,000.");
     return;
   }
   const current = digits.length - 1;
   const difference = desired - current;
   if (difference === 0) {
     setStatus(`Already at ${current.toLocaleString()} decimal digits.`);
-  } else if (difference > 0) {
+    return;
+  }
+  if (difference > 0) {
     generate(difference);
-  } else {
+    return;
+  }
+  setBusy(true);
+  try {
     digits = digits.slice(0, desired + 1);
     checkpoint = null;
     matches = [];
     matchIndex = -1;
     lastQuery = "";
     render();
-    setBusy(true);
-    try {
-      const saved = await saveCache();
-      setStatus(`Trimmed to ${desired.toLocaleString()} decimal digits. Split checkpoint reset; ${saved}.`);
-    } catch (error) {
-      setStatus("Digits trimmed in memory, but local cache save failed: " + (error?.message || String(error)));
-    } finally { setBusy(false); }
-  }
+    await clearSplitCheckpoint();
+    await writeIndexedCache(digits);
+    try { localStorage.removeItem(STORE); } catch {}
+    const packed = packPi19(digits);
+    cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
+    await cloudSaveQueue;
+    setStatus(`Set to ${desired.toLocaleString()} decimal digits. Local and cloud caches updated.`);
+  } catch (error) {
+    setStatus("Digits changed in this tab, but saving failed: " + (error?.message || String(error)));
+  } finally { setBusy(false); }
+}
+async function clearSplitCheckpoint() {
+  const db = await openDB();
+  try {
+    await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(DB_STORE, "readwrite");
+        tx.objectStore(DB_STORE).delete("split-checkpoint");
+      } catch (error) { reject(error); return; }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Checkpoint clear failed"));
+      tx.onabort = () => reject(tx.error || new Error("Checkpoint clear aborted"));
+    }), 12000, "Checkpoint clear timed out");
+  } finally { db.close(); }
 }
 function adjustDigits(amount) {
   const n = Number(amount);
