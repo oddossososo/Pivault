@@ -14,9 +14,10 @@ function openDB() {
   });
 }
 async function loadCache() {
+  let local = "3", indexed = "3";
   try {
     const saved = localStorage.getItem(STORE);
-    if (saved && /^3[0-9]*$/.test(saved)) return saved;
+    if (saved && /^3[0-9]*$/.test(saved)) local = saved;
   } catch {}
   try {
     const db = await openDB();
@@ -26,9 +27,9 @@ async function loadCache() {
       r.onerror = () => reject(r.error);
     });
     db.close();
-    if (typeof value === "string" && /^3[0-9]*$/.test(value)) return value;
+    if (typeof value === "string" && /^3[0-9]*$/.test(value)) indexed = value;
   } catch {}
-  return "3";
+  return indexed.length > local.length ? indexed : local;
 }
 async function saveCache() {
   try { localStorage.setItem(STORE, digits); return "localStorage"; }
