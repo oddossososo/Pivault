@@ -58,31 +58,29 @@ Triple split(unsigned long a, unsigned long b,
     // Each async branch reserves one slot first, so live worker tasks
     // never exceed the user's requested thread count.
     if (b-a >= 32 && reserveWorker(availableWorkers)) {
-        try {
-            auto leftFuture = std::async(std::launch::async,
-                [&availableWorkers, a, mid]() {
-                    try {
-                        Triple left = split(a, mid, availableWorkers);
-                        availableWorkers.fetch_add(1, std::memory_order_release);
-                        return left;
-                    } catch (...) {
-                        availableWorkers.fetch_add(1, std::memory_order_release);
-                        throw;
-                    }
-                });
+        auto task = [&availableWorkers, a, mid]() {
             try {
-                Triple right = split(mid, b, availableWorkers);
-                Triple left = leftFuture.get();
-                return combine(left, right);
+                Triple left = split(a, mid, availableWorkers);
+                availableWorkers.fetch_add(1, std::memory_order_release);
+                return left;
             } catch (...) {
-                // The future joins its task before this scope exits.
+                availableWorkers.fetch_add(1, std::memory_order_release);
                 throw;
             }
-        } catch (const std::system_error&) {
+        };
+
+        std::future<Triple> leftFuture;
+        try {
+            leftFuture = std::async(std::launch::async, task);
+        } catch (...) {
             availableWorkers.fetch_add(1, std::memory_order_release);
-            // Thread creation can fail under system resource pressure;
-            // correctness is preserved by falling back to serial recursion.
+            return combine(split(a, mid, availableWorkers),
+                           split(mid, b, availableWorkers));
         }
+
+        Triple right = split(mid, b, availableWorkers);
+        Triple left = leftFuture.get();
+        return combine(left, right);
     }
     return combine(split(a, mid, availableWorkers),
                    split(mid, b, availableWorkers));
