@@ -2,7 +2,7 @@
 
 ## Status and objective
 
-This document is an engineering blueprint, not a claim that PiVault currently computes at record scale. The current browser app is a small sequential spigot demonstration. A 314-trillion-digit run requires a dedicated HPC implementation, storage system, independent verification, and a measured performance campaign.
+This document is an engineering blueprint, not a claim that PiVault currently computes at record scale. The current browser app is a BigInt Chudnovsky binary-splitting prototype; it is still not a record-scale engine. A 314-trillion-digit run requires a dedicated HPC implementation, storage system, independent verification, and a measured performance campaign.
 
 The target is to exceed the published 314-trillion-decimal-digit milestone and beat the approximately 110-day reference runtime. A 90-day run is a stretch goal: it requires at least 1.22x end-to-end throughput versus a 110-day baseline, plus additional operational headroom. No hardware list can guarantee that result without representative benchmarks.
 
