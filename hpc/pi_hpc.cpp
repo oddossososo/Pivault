@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <future>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace {
 constexpr unsigned long GUARD_DIGITS = 32;
@@ -90,7 +92,9 @@ int main(int argc, char** argv) {
 
         mpz_class numerator = 426880 * root * result.q;
         mpz_class quotient = numerator / result.t;
-        mpz_class integerAtScale = quotient / mpz_class("100000000000000000000000000000000");
+        mpz_class guardScale;
+        mpz_ui_pow_ui(guardScale.get_mpz_t(), 10, GUARD_DIGITS);
+        mpz_class integerAtScale = quotient / guardScale;
         std::string decimal = integerAtScale.get_str();
         if (decimal.size() < digits + 1) decimal.insert(0, digits + 1 - decimal.size(), '0');
         if (decimal.size() > digits + 1) decimal.resize(digits + 1);
