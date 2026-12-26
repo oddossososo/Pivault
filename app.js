@@ -455,8 +455,15 @@ function getWorker() {
   if (worker) return worker;
   worker = new Worker("pi-worker.js");
   let chunkSaveQueue = Promise.resolve();
+  let checkpointSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
-    if (m.type === "generation-phase") {
+    if (m.type === "checkpoint-progress") {
+      checkpoint = m.checkpoint;
+      checkpointSaveQueue = checkpointSaveQueue.then(() => writeSplitCheckpoint(m.checkpoint)).catch(error => {
+        setStatus("Still calculating, but checkpoint save failed: " + (error?.message || String(error)));
+      });
+      setStatus(`Calculating… ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} Chudnovsky terms. Checkpointing progress.`);
+    } else if (m.type === "generation-phase") {
       if (m.phase === "compute")
         setStatus(`Computing ${m.totalDigits.toLocaleString()} digits with Chudnovsky binary splitting; reusing the saved checkpoint…`);
       else if (m.phase === "saving")
@@ -474,6 +481,7 @@ function getWorker() {
         setStatus("Generation continues, but incremental save failed: " + (error?.message || String(error)));
       });
     } else if (m.type === "generation-complete") {
+      await checkpointSaveQueue;
       await chunkSaveQueue;
       let storage = "local cache save failed";
       try {
