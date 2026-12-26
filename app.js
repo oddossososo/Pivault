@@ -413,23 +413,39 @@ $("find").addEventListener("click",()=>runSearch(true));
 $("needle").addEventListener("keydown",e=>{if(e.key==="Enter")runSearch(true);});
 $("next").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex+1)%matches.length;showMatch();}});
 $("previous").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex-1+matches.length)%matches.length;showMatch();}});
-(async()=>{
-  let cachedDigits = await loadCache();
-  const savedCheckpoint = await readSplitCheckpoint().catch(() => null);
-  let cloudNote = "";
-  if (cachedDigits.length <= 1) {
-    try {
-      const restored = await restoreCloudBackup();
-      if (restored) {
-        cachedDigits = restored;
-        cloudNote = " · restored from cloud";
-      }
-    } catch (error) {
-      cloudNote = " · cloud restore unavailable";
+async function syncCloudBackup() {
+  const response = await fetch(`${CLOUD_URL}?backup=meta`, {
+    headers: {"apikey": CLOUD_API_KEY, "Authorization": `Bearer ${CLOUD_ANON_JWT}`}
+  });
+  if (response.status === 404) {
+    if (digits.length > 1) {
+      await uploadCloudBackup(packPi19(digits));
+      return "uploaded existing local cache to cloud";
     }
+    return "no cloud backup yet";
   }
-  digits = cachedDigits;
-  checkpoint = savedCheckpoint;
+  if (!response.ok) throw new Error(`Cloud metadata request failed (${response.status})`);
+  const meta = await response.json();
+  const localCount = digits.length - 1;
+  if (Number.isSafeInteger(meta.digits) && meta.digits > localCount) {
+    const restored = await restoreCloudBackup();
+    if (!restored || restored.length - 1 !== meta.digits)
+      throw new Error("Cloud backup size did not match its metadata");
+    digits = restored;
+    return "restored newer cloud backup";
+  }
+  if (localCount > (Number(meta.digits) || 0)) {
+    const saved = await uploadCloudBackup(packPi19(digits));
+    return `uploaded local cache to cloud (${formatBytes(saved.bytes)})`;
+  }
+  return "cloud backup is up to date";
+}
+(async()=>{
+  digits = await loadCache();
+  checkpoint = await readSplitCheckpoint().catch(() => null);
+  let cloudNote = "";
+  try { cloudNote = " · " + await syncCloudBackup(); }
+  catch (error) { cloudNote = " · cloud sync unavailable: " + (error?.message || String(error)); }
   render();
   setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits${checkpoint ? " and a reusable calculation checkpoint" : ""}${cloudNote}.`);
 })();
