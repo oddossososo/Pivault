@@ -154,7 +154,7 @@ self.onmessage = async (event) => {
     if (m.type === "generate") {
       const started = performance.now();
       const totalDigits = m.totalDigits;
-      const chunkSize = Number.isSafeInteger(m.chunkSize) ? Math.max(25000, Math.min(250000, m.chunkSize)) : 250000;
+      const chunkSize = 25000; // Fixed 25k output stages.
       if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
       const current = m.already;
       if (!Number.isSafeInteger(current) || current < 0 || totalDigits <= current)
@@ -179,57 +179,52 @@ self.onmessage = async (event) => {
       }
 
       const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      // Extend the saved binary-splitting state in bounded term batches.
-      // Each completed batch is checkpointed so an interrupted tab can resume
-      // from the last finished range instead of rebuilding the entire tree.
-      const termBatchSize = 10000;
-      while (baseTerms < terms) {
-        const nextTerms = Math.min(terms, baseTerms + termBatchSize);
-        const extra = bs(baseTerms, nextTerms, false);
-        combined = {
-          P: combined.P * extra.P,
-          Q: combined.Q * extra.Q,
-          T: combined.T * extra.Q + combined.P * extra.T
-        };
-        baseTerms = nextTerms;
-        const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
-        self.postMessage({
-          type: "checkpoint-progress",
-          completedTerms: baseTerms,
-          totalTerms: terms,
-          totalDigits,
-          checkpoint: progressCheckpoint
-        });
-        await new Promise(resolve => setTimeout(resolve, 0));
-      }
-      const scale = 10n ** BigInt(totalDigits + GUARD);
-      const sqrt10005 = isqrt(10005n * scale * scale);
-      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
-      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-      const all = integerAtScale.toString().padStart(totalDigits + 1, "0").slice(0, totalDigits + 1);
-      const suffix = all.slice(current + 1);
-      if (suffix.length !== totalDigits - current)
-        throw new Error("Generated output length did not match requested precision");
+      // Advance in 25,000-digit stages, reusing the previous P/Q/T checkpoint.
+      const generationBatchDigits = 25000;
+      const termBatchSize = 2000;
+      let completedDigits = current;
+      while (completedDigits < totalDigits) {
+        const stageTarget = Math.min(totalDigits, completedDigits + generationBatchDigits);
+        const stageTerms = Math.ceil(stageTarget / 14.1816474627) + 2;
+        while (baseTerms < stageTerms) {
+          const nextTerms = Math.min(stageTerms, baseTerms + termBatchSize);
+          const extra = bs(baseTerms, nextTerms, false);
+          combined = {
+            P: combined.P * extra.P,
+            Q: combined.Q * extra.Q,
+            T: combined.T * extra.Q + combined.P * extra.T
+          };
+          baseTerms = nextTerms;
+          const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
+          self.postMessage({
+            type: "checkpoint-progress",
+            completedTerms: baseTerms,
+            totalTerms: stageTerms,
+            totalDigits: stageTarget,
+            checkpoint: progressCheckpoint
+          });
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
 
-      self.postMessage({ type: "generation-phase", phase: "saving", totalDigits });
-      await new Promise(resolve => setTimeout(resolve, 0));
+        const scale = 10n ** BigInt(stageTarget + GUARD);
+        const sqrt10005 = isqrt(10005n * scale * scale);
+        const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
+        const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+        const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
+        const suffix = all.slice(completedDigits + 1);
+        if (suffix.length !== stageTarget - completedDigits)
+          throw new Error("Generated output length did not match the current 25,000-digit stage");
 
-      const nextCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
-      let offset = 0;
-      let firstChunk = true;
-      while (offset < suffix.length) {
-        const part = suffix.slice(offset, offset + chunkSize);
-        const finalChunk = offset + part.length === suffix.length;
+        const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
         self.postMessage({
           type: "generated-chunk",
-          digits: part,
+          digits: suffix,
           totalDigits,
-          checkpoint: finalChunk ? nextCheckpoint : null,
-          baseDigits: firstChunk ? m.baseDigits : null,
-          completedDigits: current + offset + part.length
+          checkpoint: stageCheckpoint,
+          baseDigits: completedDigits === current ? m.baseDigits : null,
+          completedDigits: stageTarget
         });
-        firstChunk = false;
-        offset += part.length;
+        completedDigits = stageTarget;
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       self.postMessage({ type: "generation-complete", totalDigits, ms: performance.now() - started });
