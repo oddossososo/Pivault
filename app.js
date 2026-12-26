@@ -254,6 +254,23 @@ $("copyDigits").addEventListener("click", async () => {
     setStatus("Could not copy automatically. Check clipboard permissions and try again.");
   }
 });
+$("exportPacked").addEventListener("click", () => {
+  try {
+    const packed = packPi19(digits);
+    const blob = new Blob([packed], {type: "application/octet-stream"});
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "pi_digits.pi19";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setStatus(`Exported compact PI19LE01 file: ${formatBytes(packed.byteLength)}.`);
+  } catch (error) {
+    setStatus("Packed export failed: " + (error?.message || String(error)));
+  }
+});
 $("batchSize").addEventListener("keydown", e => { if(e.key==="Enter") generate($("batchSize").value); });
 $("verify").addEventListener("click", () => {
   if (busy) return;
