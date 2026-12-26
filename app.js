@@ -29,36 +29,62 @@ function openDB() {
     req.onblocked = () => finish(reject, new Error("IndexedDB is blocked by another tab"));
   });
 }
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })
+  ]).finally(() => clearTimeout(timer));
+}
+async function readIndexedCache() {
+  const db = await openDB();
+  try {
+    return await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try { tx = db.transaction(DB_STORE, "readonly"); }
+      catch (error) { reject(error); return; }
+      const request = tx.objectStore(DB_STORE).get("digits");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error("Cache read failed"));
+      tx.onabort = () => reject(tx.error || new Error("Cache read was aborted"));
+    }), 4000, "IndexedDB read timed out");
+  } finally { db.close(); }
+}
 async function loadCache() {
   let local = "3", indexed = "3";
   try {
     const saved = localStorage.getItem(STORE);
-    if (saved && /^3[0-9]*$/.test(saved)) local = saved;
+    if (typeof saved === "string" && /^3[0-9]*$/.test(saved)) local = saved;
   } catch {}
   try {
-    const db = await openDB();
-    const value = await new Promise((resolve, reject) => {
-      const r = db.transaction(DB_STORE).objectStore(DB_STORE).get("digits");
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-    });
-    db.close();
+    const value = await readIndexedCache();
     if (typeof value === "string" && /^3[0-9]*$/.test(value)) indexed = value;
   } catch {}
   return indexed.length > local.length ? indexed : local;
 }
-async function saveCache() {
-  try { localStorage.setItem(STORE, digits); return "localStorage"; }
-  catch {}
+async function writeIndexedCache(value) {
+  const db = await openDB();
   try {
-    const db = await openDB();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(DB_STORE, "readwrite");
-      tx.objectStore(DB_STORE).put(digits, "digits");
-      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
-    });
-    db.close(); return "IndexedDB";
-  } catch { return "memory only (browser storage quota reached)"; }
+    await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(DB_STORE, "readwrite");
+        tx.objectStore(DB_STORE).put(value, "digits");
+      } catch (error) { reject(error); return; }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Cache write failed"));
+      tx.onabort = () => reject(tx.error || new Error("Cache write was aborted"));
+    }), 6000, "IndexedDB write timed out");
+  } finally { db.close(); }
+}
+async function saveCache() {
+  let localSaved = false, indexedSaved = false;
+  try { localStorage.setItem(STORE, digits); localSaved = true; } catch {}
+  try { await writeIndexedCache(digits); indexedSaved = true; } catch {}
+  if (indexedSaved && localSaved) return "localStorage + IndexedDB";
+  if (indexedSaved) return "IndexedDB";
+  if (localSaved) return "localStorage";
+  return "memory only (browser storage unavailable or full)";
 }
 function setStatus(text) { $("status").textContent = text; }
 function setBusy(value) {
