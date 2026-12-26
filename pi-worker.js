@@ -5,10 +5,12 @@ const C3_OVER_24 = 10939058860032000n;
 const A = 13591409n;
 const B = 545140134n;
 
-function isqrt(n) {
+function isqrt(n, decimalScaleDigits) {
   if (n < 0n) throw new RangeError("Square root of a negative integer");
   if (n < 2n) return n;
-  let x = 1n << (BigInt(n.toString(2).length) + 1n >> 1n);
+  // Here n = 10005 * 10^(2*decimalScaleDigits). A decimal upper
+  // estimate avoids converting this enormous BigInt to a binary string.
+  let x = 10n ** BigInt(decimalScaleDigits + 2);
   for (;;) {
     const y = (x + n / x) >> 1n;
     if (y >= x) return x;
@@ -74,7 +76,7 @@ function chudnovskyDigits(digits) {
   const { Q, T } = bs(0, terms, true);
   const scaleDigits = digits + GUARD;
   const scale = 10n ** BigInt(scaleDigits);
-  const sqrt10005 = isqrt(10005n * scale * scale);
+  const sqrt10005 = isqrt(10005n * scale * scale, scaleDigits);
   const piScaled = (426880n * sqrt10005 * Q) / T;
   const integerAtScale = piScaled / (10n ** BigInt(GUARD));
   return integerAtScale.toString().padStart(digits + 1, "0").slice(0, digits + 1);
@@ -188,9 +190,10 @@ self.onmessage = async (event) => {
       }
 
       const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      // Larger output stages avoid repeatedly converting the entire growing
-      // prefix to decimal text. This cuts quadratic conversion overhead.
-      const generationBatchDigits = 1000000;
+      // Compute the requested extension in one final stage. Repeatedly
+      // calculating square roots and converting the growing full prefix is
+      // expensive; a single stage avoids that repeated work.
+      const generationBatchDigits = totalDigits - current;
       let completedDigits = current;
       while (completedDigits < totalDigits) {
         const stageTarget = Math.min(totalDigits, completedDigits + generationBatchDigits);
@@ -216,7 +219,7 @@ self.onmessage = async (event) => {
         }
 
         const scale = 10n ** BigInt(stageTarget + GUARD);
-        const sqrt10005 = isqrt(10005n * scale * scale);
+        const sqrt10005 = isqrt(10005n * scale * scale, stageTarget + GUARD);
         const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
         const integerAtScale = piScaled / (10n ** BigInt(GUARD));
         const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
