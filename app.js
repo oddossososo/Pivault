@@ -464,7 +464,7 @@ function getWorker() {
       setStatus(`Generating… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%). Saving progress locally.`);
       const baseSnapshot = m.baseDigits;
       chunkSaveQueue = chunkSaveQueue.then(() =>
-        persistGenerationChunk(baseSnapshot, start, m.digits, checkpoint)
+        persistGenerationChunk(baseSnapshot, start, m.digits, m.checkpoint)
       ).catch(error => {
         setStatus("Generation continues, but incremental save failed: " + (error?.message || String(error)));
       });
@@ -511,7 +511,7 @@ function generate(amount) {
   pendingStarted = performance.now();
   setBusy(true);
   setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
-  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, chunkSize:50000});
+  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, baseDigits:digits, chunkSize:250000});
 }
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
