@@ -184,10 +184,16 @@ function setBusy(value) {
 }
 function bytesFor(text) { return 32 + Math.ceil(text.length / 19) * 8; }
 function formatBytes(n) {
-  if (n < 1024) return n + " B";
-  const units = ["KB","MB","GB","TB","PB","PiB"];
-  let v=n, i=-1; do { v/=1024; i++; } while(v>=1024 && i<units.length-1);
-  return v.toFixed(2)+" "+units[i];
+  // Always report the exact byte count; show the binary-scaled equivalent too.
+  const bytes = Math.max(0, Math.trunc(n));
+  if (bytes < 1024) return bytes.toLocaleString() + (bytes === 1 ? " byte" : " bytes");
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  let value = bytes, index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index++;
+  }
+  return bytes.toLocaleString() + " bytes (" + value.toFixed(2) + " " + units[index] + ")";
 }
 function render() {
   $("count").textContent = (digits.length-1).toLocaleString();
