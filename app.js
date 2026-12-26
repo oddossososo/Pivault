@@ -64,7 +64,7 @@ function setStatus(text) { $("status").textContent = text; }
 function setBusy(value) {
   busy = value;
   document.querySelectorAll("button").forEach(b => {
-    if (b.id !== "reset") b.disabled = value;
+    b.disabled = value;
   });
 }
 function bytesFor(text) { return new Blob([text]).size; }
@@ -156,16 +156,6 @@ $("verify").addEventListener("click", () => {
   $("verifyBadge").className="badge";
   $("verifyResult").textContent="Running independent checks in the worker…";
   getWorker().postMessage({type:"verify", digits});
-});
-$("reset").addEventListener("click", async () => {
-  if (busy) return;
-  digits="3"; matches=[]; matchIndex=-1; lastQuery="";
-  try { localStorage.removeItem(STORE); } catch {}
-  try { const db=await openDB(); await new Promise(resolve=>{
-    const tx=db.transaction(DB_STORE,"readwrite"); tx.objectStore(DB_STORE).delete("digits"); tx.oncomplete=resolve;
-  }); db.close(); } catch {}
-  $("result").textContent="Cache cleared.";
-  render(); setStatus("Local cache cleared.");
 });
 function normalizeQuery(raw) {
   const q=raw.replace(/\s+/g,"");
