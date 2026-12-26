@@ -1,5 +1,8 @@
 const $ = id => document.getElementById(id);
 const STORE = "pivault-chudnovsky-v2";
+const CLOUD_URL = "https://amudwycmatppwjgyhxwx.supabase.co/functions/v1/pi-cloud";
+const CLOUD_API_KEY = "sb_publishable_iCVJEA_Gv4RT1denBafvfQ_XrC8G6Sp";
+const CLOUD_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFtdWR3eWNtYXRwcHdqZ3loeHd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgyNzU1MTAsImV4cCI6MjExMzg1MTUxMH0.eQ0OmSUHPS-ADXVHPmbtkJV-HmU-zX7Z1cwybWAfjxA";
 const DB_NAME = "pivault-cache", DB_STORE = "digits";
 let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "";
 let pendingStarted = 0;
@@ -208,6 +211,40 @@ function render() {
     output.appendChild(document.createTextNode(digits.slice(start, start + 250)));
   }
 }
+async function generateOnServer() {
+  if (busy) return;
+  const add = Number($("batchSize").value);
+  const total = digits.length - 1 + add;
+  if (!Number.isSafeInteger(add) || add < 1 || total > 5000) {
+    setStatus("Cloud compute supports up to 5,000 total decimal digits. Use local generation for larger totals.");
+    return;
+  }
+  setBusy(true);
+  setStatus(`Requesting ${total.toLocaleString()} digits from the Sydney cloud server…`);
+  try {
+    const response = await fetch(`${CLOUD_URL}?digits=${total}`, {
+      headers: {
+        "apikey": CLOUD_API_KEY,
+        "Authorization": `Bearer ${CLOUD_ANON_JWT}`
+      }
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `Cloud request failed (${response.status})`);
+    if (typeof result.digits !== "string" || result.digits.length !== total + 1 ||
+        !/^3[0-9]+$/.test(result.digits)) throw new Error("Cloud returned invalid π data");
+    digits = result.digits;
+    const storage = await saveCache();
+    render();
+    setStatus(`Cloud server returned ${total.toLocaleString()} digits (${result.source}${result.compute_ms ? `, ${result.compute_ms} ms compute` : ""}). Local cache: ${storage}.`);
+    if (lastQuery) runSearch(true);
+  } catch (error) {
+    setStatus("Cloud unavailable: " + (error?.message || String(error)));
+  } finally {
+    setBusy(false);
+  }
+}
+$("cloudGenerate").addEventListener("click", generateOnServer);
+
 function getWorker() {
   if (worker) return worker;
   worker = new Worker("pi-worker.js");
