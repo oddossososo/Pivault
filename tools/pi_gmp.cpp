@@ -4,6 +4,7 @@
 #include <gmpxx.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -18,9 +19,7 @@ constexpr unsigned long A = 13591409UL;
 constexpr unsigned long B = 545140134UL;
 constexpr unsigned long C3_OVER_24 = 10939058860032000UL;
 
-struct Triple {
-    mpz_class p, q, t;
-};
+struct Triple { mpz_class p, q, t; };
 
 uint64_t parse_digits(int argc, char** argv, std::string& output) {
     uint64_t digits = 0;
@@ -51,15 +50,8 @@ Triple binary_split(uint64_t a, uint64_t b, uint64_t total_terms, uint64_t& comp
         ++completed;
         if (completed % 1000000 == 0 || completed == total_terms)
             std::cerr << "terms " << completed << " / " << total_terms << "\n";
-
         Triple r;
-        if (a == 0) {
-            r.p = 1;
-            r.q = 1;
-            r.t = A;
-            return r;
-        }
-
+        if (a == 0) { r.p = 1; r.q = 1; r.t = A; return r; }
         const unsigned long k = static_cast<unsigned long>(a);
         const unsigned long six_k = 6UL * k;
         r.p = (six_k - 5UL) * (2UL * k - 1UL) * (six_k - 1UL);
@@ -68,11 +60,9 @@ Triple binary_split(uint64_t a, uint64_t b, uint64_t total_terms, uint64_t& comp
         if (a & 1U) r.t = -r.t;
         return r;
     }
-
     const uint64_t mid = a + (b - a) / 2;
     Triple left = binary_split(a, mid, total_terms, completed);
     Triple right = binary_split(mid, b, total_terms, completed);
-
     Triple out;
     out.p = left.p * right.p;
     out.q = left.q * right.q;
@@ -85,8 +75,8 @@ int main(int argc, char** argv) {
     try {
         std::string output_path = "pi.txt";
         const uint64_t digits = parse_digits(argc, argv, output_path);
-        const uint64_t terms = static_cast<uint64_t>(digits / 14.1816474627) + 2;
-
+        const uint64_t terms = static_cast<uint64_t>(
+            std::ceil(static_cast<long double>(digits) / 14.1816474627L)) + 2;
         const auto started = std::chrono::steady_clock::now();
         uint64_t completed = 0;
         std::cerr << "PiVault GMP engine: " << digits << " decimal digits, " << terms << " terms\n";
@@ -97,18 +87,20 @@ int main(int argc, char** argv) {
         mpz_class radicand = 10005 * scale * scale;
         mpz_class root;
         mpz_sqrt(root.get_mpz_t(), radicand.get_mpz_t());
-
         mpz_class pi_scaled = 426880 * root * sum.q / sum.t;
-        mpz_class integer_value = pi_scaled / mpz_class(10).pow(GUARD_DIGITS);
+        mpz_class divisor;
+        mpz_ui_pow_ui(divisor.get_mpz_t(), 10UL, GUARD_DIGITS);
+        mpz_class integer_value = pi_scaled / divisor;
+
         std::string decimal = integer_value.get_str();
         if (decimal.size() < digits + 1)
             decimal.insert(decimal.begin(), digits + 1 - decimal.size(), '0');
-        if (decimal.size() != digits + 1 || decimal.compare(0, 1, "3") != 0)
+        if (decimal.size() != digits + 1 || decimal[0] != '3')
             throw std::runtime_error("precision formatting or integer-part check failed");
 
         std::ofstream out(output_path, std::ios::binary);
         if (!out) throw std::runtime_error("cannot open output file: " + output_path);
-        out.write(decimal.data(), 1);
+        out.put(decimal[0]);
         out.put('.');
         out.write(decimal.data() + 1, static_cast<std::streamsize>(digits));
         out.put('\n');
