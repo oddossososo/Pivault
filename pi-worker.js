@@ -179,13 +179,28 @@ self.onmessage = async (event) => {
       }
 
       const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      if (baseTerms < terms) {
-        const extra = bs(baseTerms, terms, false);
+      // Extend the saved binary-splitting state in bounded term batches.
+      // Each completed batch is checkpointed so an interrupted tab can resume
+      // from the last finished range instead of rebuilding the entire tree.
+      const termBatchSize = 10000;
+      while (baseTerms < terms) {
+        const nextTerms = Math.min(terms, baseTerms + termBatchSize);
+        const extra = bs(baseTerms, nextTerms, false);
         combined = {
           P: combined.P * extra.P,
           Q: combined.Q * extra.Q,
           T: combined.T * extra.Q + combined.P * extra.T
         };
+        baseTerms = nextTerms;
+        const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
+        self.postMessage({
+          type: "checkpoint-progress",
+          completedTerms: baseTerms,
+          totalTerms: terms,
+          totalDigits,
+          checkpoint: progressCheckpoint
+        });
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
       const scale = 10n ** BigInt(totalDigits + GUARD);
       const sqrt10005 = isqrt(10005n * scale * scale);
