@@ -213,7 +213,8 @@ function render() {
 }
 async function generateOnServer() {
   if (busy) return;
-  const add = Number($("batchSize").value);
+  const requested = Number($("batchSize").value);
+  const add = Math.min(5000 - (digits.length - 1), requested);
   const total = digits.length - 1 + add;
   if (!Number.isSafeInteger(add) || add < 1 || total > 5000) {
     setStatus("Cloud compute supports up to 5,000 total decimal digits. Use local generation for larger totals.");
