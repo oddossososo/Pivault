@@ -198,14 +198,51 @@ async function writeIndexedCache(value) {
     }), 12000, "Packed cache write timed out");
   } finally { db.close(); }
 }
+async function uploadCloudBackup(packed) {
+  const response = await fetch(`${CLOUD_URL}?backup=1`, {
+    method: "POST",
+    headers: {
+      "apikey": CLOUD_API_KEY,
+      "Authorization": `Bearer ${CLOUD_ANON_JWT}`,
+      "Content-Type": "application/octet-stream"
+    },
+    body: packed
+  });
+  const result = await response.json();
+  if (!response.ok || result.saved !== true)
+    throw new Error(result.error || `Cloud save failed (${response.status})`);
+  return result;
+}
+async function restoreCloudBackup() {
+  const response = await fetch(`${CLOUD_URL}?backup=1`, {
+    headers: {"apikey": CLOUD_API_KEY, "Authorization": `Bearer ${CLOUD_ANON_JWT}`}
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Cloud restore failed (${response.status})`);
+  const packed = await response.arrayBuffer();
+  const restored = unpackPi19(packed);
+  await writeIndexedCache(restored);
+  return restored;
+}
 async function saveCache() {
+  let local = "local cache unavailable", cloud = "cloud save failed";
+  let packed;
   try {
+    packed = packPi19(digits);
     await writeIndexedCache(digits);
     try { localStorage.removeItem(STORE); } catch {}
-    return "packed IndexedDB (base-10^19)";
+    local = "packed IndexedDB";
   } catch (error) {
-    return "memory only — packed cache could not be saved";
+    local = "local cache unavailable";
   }
+  try {
+    if (!packed) packed = packPi19(digits);
+    const result = await uploadCloudBackup(packed);
+    cloud = `cloud saved (${formatBytes(result.bytes)})`;
+  } catch (error) {
+    cloud = `cloud save failed: ${error?.message || String(error)}`;
+  }
+  return `${local}; ${cloud}`;
 }
 function setStatus(text) { $("status").textContent = text; }
 function setBusy(value) {
@@ -240,41 +277,6 @@ function render() {
     output.appendChild(document.createTextNode(digits.slice(start, start + 250)));
   }
 }
-async function generateOnServer() {
-  if (busy) return;
-  const requested = Number($("batchSize").value);
-  const add = Math.min(5000 - (digits.length - 1), requested);
-  const total = digits.length - 1 + add;
-  if (!Number.isSafeInteger(add) || add < 1 || total > 5000) {
-    setStatus("Cloud compute supports up to 5,000 total decimal digits. Use local generation for larger totals.");
-    return;
-  }
-  setBusy(true);
-  setStatus(`Requesting ${total.toLocaleString()} digits from the Sydney cloud server…`);
-  try {
-    const response = await fetch(`${CLOUD_URL}?digits=${total}`, {
-      headers: {
-        "apikey": CLOUD_API_KEY,
-        "Authorization": `Bearer ${CLOUD_ANON_JWT}`
-      }
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Cloud request failed (${response.status})`);
-    if (typeof result.digits !== "string" || result.digits.length !== total + 1 ||
-        !/^3[0-9]+$/.test(result.digits)) throw new Error("Cloud returned invalid π data");
-    digits = result.digits;
-    const storage = await saveCache();
-    render();
-    setStatus(`Cloud server returned ${total.toLocaleString()} digits (${result.source}${result.compute_ms ? `, ${result.compute_ms} ms compute` : ""}). Local cache: ${storage}.`);
-    if (lastQuery) runSearch(true);
-  } catch (error) {
-    setStatus("Cloud unavailable: " + (error?.message || String(error)));
-  } finally {
-    setBusy(false);
-  }
-}
-$("cloudGenerate").addEventListener("click", generateOnServer);
-
 function getWorker() {
   if (worker) return worker;
   worker = new Worker("pi-worker.js");
@@ -292,7 +294,7 @@ function getWorker() {
       const storage = await saveCache();
       render();
       setBusy(false);
-      setStatus(`Generated ${m.digits.length.toLocaleString()} new digits in ${m.ms.toFixed(0)} ms. ${checkpointStatus}. Cache: ${storage}.`);
+      setStatus(`Generated ${m.digits.length.toLocaleString()} new digits in ${m.ms.toFixed(0)} ms. ${checkpointStatus}. ${storage}.`);
       if (lastQuery) runSearch(true);
     } else if (m.type === "verified") {
       setBusy(false);
@@ -412,9 +414,22 @@ $("needle").addEventListener("keydown",e=>{if(e.key==="Enter")runSearch(true);})
 $("next").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex+1)%matches.length;showMatch();}});
 $("previous").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex-1+matches.length)%matches.length;showMatch();}});
 (async()=>{
-  const [cachedDigits, savedCheckpoint] = await Promise.all([loadCache(), readSplitCheckpoint().catch(() => null)]);
+  let cachedDigits = await loadCache();
+  const savedCheckpoint = await readSplitCheckpoint().catch(() => null);
+  let cloudNote = "";
+  if (cachedDigits.length <= 1) {
+    try {
+      const restored = await restoreCloudBackup();
+      if (restored) {
+        cachedDigits = restored;
+        cloudNote = " · restored from cloud";
+      }
+    } catch (error) {
+      cloudNote = " · cloud restore unavailable";
+    }
+  }
   digits = cachedDigits;
   checkpoint = savedCheckpoint;
   render();
-  setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits${checkpoint ? " and a reusable calculation checkpoint" : ""}.`);
+  setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits${checkpoint ? " and a reusable calculation checkpoint" : ""}${cloudNote}.`);
 })();
