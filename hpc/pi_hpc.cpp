@@ -2,6 +2,7 @@
 // This is an independent native engine, not y-cruncher and not loaded by the GitHub Pages app.
 #include <gmpxx.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -29,7 +30,20 @@ Triple combine(const Triple& l, const Triple& r) {
     return out;
 }
 
-Triple split(unsigned long a, unsigned long b, unsigned depth) {
+bool reserveWorker(std::atomic<unsigned long>& available) {
+    unsigned long current = available.load(std::memory_order_relaxed);
+    while (current != 0) {
+        if (available.compare_exchange_weak(
+                current, current - 1,
+                std::memory_order_acquire,
+                std::memory_order_relaxed))
+            return true;
+    }
+    return false;
+}
+
+Triple split(unsigned long a, unsigned long b,
+             std::atomic<unsigned long>& availableWorkers) {
     if (b - a == 1) {
         if (a == 0) return {mpz_class(1), mpz_class(1), A};
         const mpz_class k(a);
@@ -39,14 +53,39 @@ Triple split(unsigned long a, unsigned long b, unsigned depth) {
         if (a & 1UL) t = -t;
         return {p, q, t};
     }
+
     const unsigned long mid = a + (b-a)/2;
-    if (depth > 0 && b-a >= 32) {
-        auto leftFuture = std::async(std::launch::async, split, a, mid, depth-1);
-        Triple right = split(mid, b, depth-1);
-        Triple left = leftFuture.get();
-        return combine(left, right);
+    // Each async branch reserves one slot first, so live worker tasks
+    // never exceed the user's requested thread count.
+    if (b-a >= 32 && reserveWorker(availableWorkers)) {
+        try {
+            auto leftFuture = std::async(std::launch::async,
+                [&availableWorkers, a, mid]() {
+                    try {
+                        Triple left = split(a, mid, availableWorkers);
+                        availableWorkers.fetch_add(1, std::memory_order_release);
+                        return left;
+                    } catch (...) {
+                        availableWorkers.fetch_add(1, std::memory_order_release);
+                        throw;
+                    }
+                });
+            try {
+                Triple right = split(mid, b, availableWorkers);
+                Triple left = leftFuture.get();
+                return combine(left, right);
+            } catch (...) {
+                // The future joins its task before this scope exits.
+                throw;
+            }
+        } catch (const std::system_error&) {
+            availableWorkers.fetch_add(1, std::memory_order_release);
+            // Thread creation can fail under system resource pressure;
+            // correctness is preserved by falling back to serial recursion.
+        }
     }
-    return combine(split(a, mid, 0), split(mid, b, 0));
+    return combine(split(a, mid, availableWorkers),
+                   split(mid, b, availableWorkers));
 }
 
 unsigned long parseUnsigned(const char* value, const char* label) {
@@ -70,9 +109,12 @@ int main(int argc, char** argv) {
     }
     try {
         const unsigned long digits = parseUnsigned(argv[1], "digit count");
+        const unsigned long detectedThreads = std::max(1u, std::thread::hardware_concurrency());
         const unsigned long threadCount = argc >= 3
             ? parseUnsigned(argv[2], "thread count")
-            : std::max(1u, std::thread::hardware_concurrency());
+            : detectedThreads;
+        if (threadCount > 256)
+            throw std::runtime_error("Thread count must be between 1 and 256.");
         const std::string outputPath = argc >= 4 ? argv[3] : "pi.txt";
         if (digits > std::numeric_limits<unsigned long>::max() - GUARD_DIGITS - 1)
             throw std::runtime_error("Requested precision is too large for this build.");
@@ -80,10 +122,8 @@ int main(int argc, char** argv) {
         const auto started = std::chrono::steady_clock::now();
         const unsigned long terms = static_cast<unsigned long>(
             std::ceil(static_cast<long double>(digits) / 14.1816474627L)) + 2;
-        unsigned depth = 0;
-        while ((1UL << std::min(depth, 20u)) < threadCount && depth < 20) ++depth;
-
-        Triple result = split(0, terms, depth);
+        std::atomic<unsigned long> availableWorkers{threadCount - 1};
+        Triple result = split(0, terms, availableWorkers);
         mpz_class scale;
         mpz_ui_pow_ui(scale.get_mpz_t(), 10, digits + GUARD_DIGITS);
         mpz_class radicand = 10005 * scale * scale;
@@ -112,7 +152,7 @@ int main(int argc, char** argv) {
         const double rate = seconds > 0 ? static_cast<double>(digits)/seconds : 0;
         std::cout << "Engine: PiVault native GMP / parallel binary splitting\n"
                   << "Terms: " << terms << "\n"
-                  << "Threads requested: " << threadCount << "\n"
+                  << "Maximum worker threads: " << threadCount << "\n"
                   << "Digits written: " << digits << "\n"
                   << "Elapsed (compute + decimal conversion + file write): " << seconds << " s\n"
                   << "Throughput: " << static_cast<unsigned long long>(rate) << " digits/s\n"
