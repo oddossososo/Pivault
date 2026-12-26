@@ -44,8 +44,9 @@ function reduceTriple(P, Q, T, root) {
 // Raw binary splitting does no GCD work inside the recursion. Reducing
 // thousands of intermediate triples was a major CPU cost; reduce once at
 // each completed range instead. Child references are dropped immediately.
-function bsRaw(a, b) {
+function bsRaw(a, b, onLeaf) {
   if (b - a === 1) {
+    if (onLeaf) onLeaf();
     if (a === 0) return { P: 1n, Q: 1n, T: A };
     const k = BigInt(a);
     const sixK = 6n * k;
@@ -57,8 +58,8 @@ function bsRaw(a, b) {
   }
 
   const m = (a + b) >> 1;
-  let left = bsRaw(a, m);
-  let right = bsRaw(m, b);
+  let left = bsRaw(a, m, onLeaf);
+  let right = bsRaw(m, b, onLeaf);
   const Q = left.Q * right.Q;
   const T = left.T * right.Q + left.P * right.T;
   const P = left.P * right.P;
@@ -66,8 +67,8 @@ function bsRaw(a, b) {
   right = null;
   return { P, Q, T };
 }
-function bs(a, b, isRoot = false) {
-  const raw = bsRaw(a, b);
+function bs(a, b, isRoot = false, onLeaf = null) {
+  const raw = bsRaw(a, b, onLeaf);
   return reduceTriple(raw.P, raw.Q, raw.T, isRoot);
 }
 
@@ -190,65 +191,67 @@ self.onmessage = async (event) => {
         combined = { P: 1n, Q: 1n, T: 0n };
       }
 
-      const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      // Compute the requested extension in one final stage. Repeatedly
-      // calculating square roots and converting the growing full prefix is
-      // expensive; a single stage avoids that repeated work.
-      const generationBatchDigits = totalDigits - current;
-      let completedDigits = current;
-      while (completedDigits < totalDigits) {
-        const stageTarget = Math.min(totalDigits, completedDigits + generationBatchDigits);
-        const stageTerms = Math.ceil(stageTarget / 14.1816474627) + 2;
-        if (baseTerms < stageTerms) {
-          // One balanced range split per stage: avoid repeated setup, messages,
-          // IndexedDB checkpoint writes and event-loop yields for tiny term batches.
-          const extra = bs(baseTerms, stageTerms, false);
-          combined = {
-            P: combined.P * extra.P,
-            Q: combined.Q * extra.Q,
-            T: combined.T * extra.Q + combined.P * extra.T
-          };
-          baseTerms = stageTerms;
-          const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
-          self.postMessage({
-            type: "checkpoint-progress",
-            completedTerms: baseTerms,
-            totalTerms: stageTerms,
-            totalDigits: stageTarget,
-            checkpoint: progressCheckpoint
-          });
-        }
-
-        const scale = 10n ** BigInt(stageTarget + GUARD);
-        const sqrt10005 = isqrt(10005n * scale * scale, scale);
-        const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
-        const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-        // The existing base is already stored and trusted. Extract only the
-        // newly generated N-digit suffix; never stringify or slice the B-digit
-        // prefix again. The combined Chudnovsky quotient still determines the
-        // correct boundary digits, but the old decimal text is not rebuilt.
-        const newDigitCount = stageTarget - completedDigits;
-        const suffixModulus = 10n ** BigInt(newDigitCount);
-        const suffix = (integerAtScale % suffixModulus)
-          .toString()
-          .padStart(newDigitCount, "0");
-        if (suffix.length !== newDigitCount)
-          throw new Error("Generated output length did not match the current output stage");
-
-        const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
-        self.postMessage({
-          type: "generated-chunk",
-          digits: suffix,
-          totalDigits,
-          checkpoint: stageCheckpoint,
-          baseDigits: completedDigits === current ? m.baseDigits : null,
-          completedDigits: stageTarget
+      const stageTarget = totalDigits;
+      const stageTerms = Math.ceil(stageTarget / 14.1816474627) + 2;
+      // One extension, one balanced split, one final square-root/division.
+      // Keep the saved exact P/Q/T state and calculate only the missing terms.
+      if (baseTerms < stageTerms) {
+        const firstNewTerm = baseTerms;
+        const termsToAdd = stageTerms - firstNewTerm;
+        let processedTerms = 0;
+        const extra = bs(firstNewTerm, stageTerms, false, () => {
+          processedTerms++;
+          if (processedTerms % 8192 === 0) {
+            self.postMessage({
+              type: "term-progress",
+              completedTerms: firstNewTerm + processedTerms,
+              totalTerms: stageTerms,
+              addedTerms: termsToAdd,
+              totalDigits
+            });
+          }
         });
-        completedDigits = stageTarget;
-        // Wait for the main thread to persist/render this 25k stage, then
-        // resume on its next requestAnimationFrame.
-        await new Promise(resolve => { resumeFrame = resolve; });
+        combined = {
+          P: combined.P * extra.P,
+          Q: combined.Q * extra.Q,
+          T: combined.T * extra.Q + combined.P * extra.T
+        };
+        baseTerms = stageTerms;
+        const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
+        self.postMessage({
+          type: "checkpoint-progress",
+          completedTerms: baseTerms,
+          totalTerms: stageTerms,
+          totalDigits: stageTarget,
+          checkpoint: progressCheckpoint
+        });
       }
+
+      const scale = 10n ** BigInt(stageTarget + GUARD);
+      const sqrt10005 = isqrt(10005n * scale * scale, scale);
+      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
+      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+      // Preserve the existing B-digit prefix and materialize only the N-digit
+      // suffix. The exact combined quotient still determines the boundary.
+      const newDigitCount = stageTarget - current;
+      const suffixModulus = 10n ** BigInt(newDigitCount);
+      const suffix = (integerAtScale % suffixModulus)
+        .toString()
+        .padStart(newDigitCount, "0");
+      if (suffix.length !== newDigitCount)
+        throw new Error("Generated output length did not match the requested extension");
+
+      const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
+      self.postMessage({
+        type: "generated-chunk",
+        digits: suffix,
+        totalDigits,
+        checkpoint: stageCheckpoint,
+        baseDigits: m.baseDigits,
+        completedDigits: stageTarget
+      });
+      // Wait until the page has persisted the exact checkpoint and suffix.
+      await new Promise(resolve => { resumeFrame = resolve; });
       self.postMessage({ type: "generation-complete", totalDigits, ms: performance.now() - started });
     } else if (m.type === "verify") {
       const started = performance.now();
