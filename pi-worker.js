@@ -148,49 +148,69 @@ function decimalFractionToHex(decimalDigits, count) {
   return out;
 }
 
-self.onmessage = (event) => {
+self.onmessage = async (event) => {
   const m = event.data || {};
   try {
     if (m.type === "generate") {
       const started = performance.now();
       const totalDigits = m.totalDigits;
+      const chunkSize = Number.isSafeInteger(m.chunkSize) ? Math.max(25000, Math.min(250000, m.chunkSize)) : 250000;
       if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
-      const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      let base, baseTerms;
+      let current = m.already;
+      if (!Number.isSafeInteger(current) || current < 0 || totalDigits <= current)
+        throw new Error("Invalid requested digit range");
+      let combined, baseTerms;
       const saved = m.checkpoint;
       if (saved && Number.isSafeInteger(saved.terms) && saved.terms > 0 &&
-          saved.terms <= terms && typeof saved.P === "bigint" &&
-          typeof saved.Q === "bigint" && typeof saved.T === "bigint") {
-        base = { P: saved.P, Q: saved.Q, T: saved.T };
+          typeof saved.P === "bigint" && typeof saved.Q === "bigint" &&
+          typeof saved.T === "bigint") {
+        combined = { P: saved.P, Q: saved.Q, T: saved.T };
         baseTerms = saved.terms;
-      } else if (m.already > 0) {
-        // One-time bootstrap for old caches that predate split checkpoints.
-        // Subsequent extensions reuse the saved triple and calculate only new terms.
-        baseTerms = Math.ceil(m.already / 14.1816474627) + 2;
-        base = bs(0, baseTerms, false);
+      } else if (current > 0) {
+        baseTerms = Math.ceil(current / 14.1816474627) + 2;
+        combined = bs(0, baseTerms, false);
       } else {
         baseTerms = 0;
-        base = { P: 1n, Q: 1n, T: 0n };
+        combined = { P: 1n, Q: 1n, T: 0n };
       }
-      let combined = base;
-      if (baseTerms < terms) {
-        const extra = bs(baseTerms, terms, false);
-        combined = {
-          P: base.P * extra.P,
-          Q: base.Q * extra.Q,
-          T: base.T * extra.Q + base.P * extra.T
-        };
+
+      let firstChunk = true;
+      while (current < totalDigits) {
+        const target = Math.min(totalDigits, current + chunkSize);
+        const terms = Math.ceil(target / 14.1816474627) + 2;
+        if (baseTerms < terms) {
+          const extra = bs(baseTerms, terms, false);
+          combined = {
+            P: combined.P * extra.P,
+            Q: combined.Q * extra.Q,
+            T: combined.T * extra.Q + combined.P * extra.T
+          };
+        }
+        const scaleDigits = target + GUARD;
+        const scale = 10n ** BigInt(scaleDigits);
+        const sqrt10005 = isqrt(10005n * scale * scale);
+        const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
+        const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+        const all = integerAtScale.toString().padStart(target + 1, "0").slice(0, target + 1);
+        const suffix = all.slice(current + 1);
+        if (suffix.length !== target - current)
+          throw new Error("Generated chunk length did not match requested precision");
+
+        const nextCheckpoint = { terms, P: combined.P, Q: combined.Q, T: combined.T };
+        self.postMessage({
+          type: "generated-chunk",
+          digits: suffix,
+          totalDigits,
+          checkpoint: nextCheckpoint,
+          baseDigits: firstChunk ? m.baseDigits : null
+        });
+        firstChunk = false;
+        current = target;
+        baseTerms = terms;
+        // Yield to the worker event loop so progress messages reach the page.
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
-      const scaleDigits = totalDigits + GUARD;
-      const scale = 10n ** BigInt(scaleDigits);
-      const sqrt10005 = isqrt(10005n * scale * scale);
-      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
-      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-      const all = integerAtScale.toString().padStart(totalDigits + 1, "0").slice(0, totalDigits + 1);
-      const suffix = all.slice(m.already + 1);
-      self.postMessage({ type: "generated", digits: suffix, total: totalDigits,
-        checkpoint: { terms, P: combined.P, Q: combined.Q, T: combined.T },
-        ms: performance.now() - started });
+      self.postMessage({ type: "generation-complete", totalDigits, ms: performance.now() - started });
     } else if (m.type === "verify") {
       const started = performance.now();
       const decimal = String(m.digits || "");
@@ -199,9 +219,6 @@ self.onmessage = (event) => {
       const actual = decimal.slice(0, checkDigits + 1);
       const bellard = bellardFixed(checkDigits);
       const bellardMatch = actual === bellard;
-      // BBP is checked against the hexadecimal representation of the same
-      // computed pi prefix. It is a leading-fraction spot-check, not a
-      // decimal-position-equivalent tail check.
       const hexCount = 8;
       const bbp = bbpHexDigits(0, hexCount);
       const converted = decimalFractionToHex(decimal.slice(0, checkDigits + 1), hexCount);
