@@ -594,7 +594,7 @@ function runSearch(reset=true) {
     while ((at=digits.indexOf(q, from)) !== -1) { matches.push(at); from=at+1; }
   }
   if (!matches.length) {
-    $("result").textContent=`No match in ${(digits.length-1).toLocaleString()} generated decimal digits.`;
+    $("result").textContent=`No match found in ${(digits.length-1).toLocaleString()} decimal digits of π (3. excluded).`;
     $("moreSearch").hidden=false;
     $("moreSearch").onclick=()=>generate(Math.max(1000, Number($("batchSize").value)||1000));
     return;
@@ -605,7 +605,7 @@ function runSearch(reset=true) {
 function showMatch() {
   const at=matches[matchIndex], q=lastQuery;
   const position=at===0 ? "integer digit 3" : at;
-  $("result").textContent=`Match ${matchIndex+1} of ${matches.length} · decimal position ${position} (3. excluded; first digit after decimal is position 1).`;
+  $("result").textContent=`Match ${matchIndex+1} of ${matches.length} · starts at π digit #${position} · searched ${(digits.length-1).toLocaleString()} decimal digits · match length ${q.length.toLocaleString()} digits.`;
   const start=Math.max(0, at-80), end=Math.min(digits.length, at+q.length+120);
   const displaySlice = (from, to) => {
     if (from >= to) return "";
