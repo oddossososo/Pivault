@@ -231,14 +231,9 @@ self.onmessage = async (event) => {
       const sqrt10005 = isqrt(10005n * scale * scale, scale);
       const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
       const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-      // Preserve the existing B-digit prefix and materialize only the N-digit
-      // suffix. The exact combined quotient still determines the boundary.
-      const newDigitCount = stageTarget - current;
-      const suffixModulus = 10n ** BigInt(newDigitCount);
-      const suffix = (integerAtScale % suffixModulus)
-        .toString()
-        .padStart(newDigitCount, "0");
-      if (suffix.length !== newDigitCount)
+      const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
+      const suffix = all.slice(current + 1);
+      if (suffix.length !== stageTarget - current)
         throw new Error("Generated output length did not match the requested extension");
 
       const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
