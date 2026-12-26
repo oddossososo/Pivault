@@ -196,8 +196,7 @@ self.onmessage = async (event) => {
 
       const stageTarget = totalDigits;
       const stageTerms = Math.ceil(stageTarget / 14.1816474627) + 2;
-      // One extension, one balanced split, one final square-root/division.
-      // Keep the saved exact P/Q/T state and calculate only the missing terms.
+      const termsUnchanged = baseTerms === stageTerms;
       if (baseTerms < stageTerms) {
         const firstNewTerm = baseTerms;
         const termsToAdd = stageTerms - firstNewTerm;
@@ -230,16 +229,64 @@ self.onmessage = async (event) => {
         });
       }
 
-      const scale = 10n ** BigInt(stageTarget + GUARD);
-      const sqrt10005 = isqrt(10005n * scale * scale, scale);
-      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
-      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+      const scaleDigits = stageTarget + GUARD;
+      const scale = 10n ** BigInt(scaleDigits);
+      let sqrt10005, quotient, remainder;
+      const canExtendPrecision =
+        termsUnchanged &&
+        saved && saved.piDigits === current &&
+        saved.sqrtDigits === current + GUARD &&
+        typeof saved.sqrtRoot === "bigint" &&
+        typeof saved.quotient === "bigint" &&
+        typeof saved.remainder === "bigint" &&
+        saved.Q === combined.Q && saved.T === combined.T;
+
+      if (canExtendPrecision) {
+        // Extend the fixed-point square root from its previous exact floor.
+        // The old root is a lower bound; Newton converges in roughly one
+        // iteration when only a few decimal places are appended.
+        const addedDigits = stageTarget - current;
+        const factor = 10n ** BigInt(addedDigits);
+        const nextScale = scale;
+        const radicand = 10005n * nextScale * nextScale;
+        let root = saved.sqrtRoot * factor;
+        for (;;) {
+          const next = (root + radicand / root) >> 1n;
+          if (next >= root) break;
+          root = next;
+        }
+        while (root * root > radicand) root--;
+        while ((root + 1n) * (root + 1n) <= radicand) root++;
+        sqrt10005 = root;
+
+        // Carry the exact quotient remainder forward instead of dividing
+        // million-digit integers again. This is valid while Q/T is unchanged.
+        const scaledRemainder =
+          saved.remainder * factor +
+          426880n * combined.Q * (sqrt10005 - saved.sqrtRoot * factor);
+        const extraQuotient = scaledRemainder / combined.T;
+        quotient = saved.quotient * factor + extraQuotient;
+        remainder = scaledRemainder % combined.T;
+      } else {
+        // First run, legacy checkpoint, or a new Chudnovsky term: seed an
+        // exact square-root and division checkpoint for subsequent extensions.
+        sqrt10005 = isqrt(10005n * scale * scale, scale);
+        const numerator = 426880n * sqrt10005 * combined.Q;
+        quotient = numerator / combined.T;
+        remainder = numerator % combined.T;
+      }
+
+      const integerAtScale = quotient / (10n ** BigInt(GUARD));
       const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
       const suffix = all.slice(current + 1);
       if (suffix.length !== stageTarget - current)
         throw new Error("Generated output length did not match the requested extension");
 
-      const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
+      const stageCheckpoint = {
+        terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T,
+        piDigits: stageTarget, sqrtDigits: scaleDigits, sqrtRoot: sqrt10005,
+        quotient, remainder
+      };
       self.postMessage({
         type: "generated-chunk",
         digits: suffix,
