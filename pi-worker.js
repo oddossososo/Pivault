@@ -164,7 +164,6 @@ self.onmessage = async (event) => {
     if (m.type === "generate") {
       const started = performance.now();
       const totalDigits = m.totalDigits;
-      const chunkSize = 25000; // Fixed 25k output stages.
       if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
       const current = m.already;
       if (!Number.isSafeInteger(current) || current < 0 || totalDigits <= current)
@@ -189,22 +188,23 @@ self.onmessage = async (event) => {
       }
 
       const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
-      // Advance in 25,000-digit stages, reusing the previous P/Q/T checkpoint.
-      const generationBatchDigits = 25000;
-      const termBatchSize = 2000;
+      // Larger output stages avoid repeatedly converting the entire growing
+      // prefix to decimal text. This cuts quadratic conversion overhead.
+      const generationBatchDigits = 250000;
       let completedDigits = current;
       while (completedDigits < totalDigits) {
         const stageTarget = Math.min(totalDigits, completedDigits + generationBatchDigits);
         const stageTerms = Math.ceil(stageTarget / 14.1816474627) + 2;
-        while (baseTerms < stageTerms) {
-          const nextTerms = Math.min(stageTerms, baseTerms + termBatchSize);
-          const extra = bs(baseTerms, nextTerms, false);
+        if (baseTerms < stageTerms) {
+          // One balanced range split per stage: avoid repeated setup, messages,
+          // IndexedDB checkpoint writes and event-loop yields for tiny term batches.
+          const extra = bs(baseTerms, stageTerms, false);
           combined = {
             P: combined.P * extra.P,
             Q: combined.Q * extra.Q,
             T: combined.T * extra.Q + combined.P * extra.T
           };
-          baseTerms = nextTerms;
+          baseTerms = stageTerms;
           const progressCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
           self.postMessage({
             type: "checkpoint-progress",
@@ -213,7 +213,6 @@ self.onmessage = async (event) => {
             totalDigits: stageTarget,
             checkpoint: progressCheckpoint
           });
-          await new Promise(resolve => setTimeout(resolve, 0));
         }
 
         const scale = 10n ** BigInt(stageTarget + GUARD);
@@ -223,7 +222,7 @@ self.onmessage = async (event) => {
         const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
         const suffix = all.slice(completedDigits + 1);
         if (suffix.length !== stageTarget - completedDigits)
-          throw new Error("Generated output length did not match the current 25,000-digit stage");
+          throw new Error("Generated output length did not match the current output stage");
 
         const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
         self.postMessage({
