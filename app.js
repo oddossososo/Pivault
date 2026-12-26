@@ -458,11 +458,10 @@ function getWorker() {
   let checkpointSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
     if (m.type === "checkpoint-progress") {
+      // Keep the newest checkpoint in memory; it is persisted atomically with
+      // the corresponding output chunk, avoiding a duplicate IndexedDB write.
       checkpoint = m.checkpoint;
-      checkpointSaveQueue = checkpointSaveQueue.then(() => writeSplitCheckpoint(m.checkpoint)).catch(error => {
-        setStatus("Still calculating, but checkpoint save failed: " + (error?.message || String(error)));
-      });
-      setStatus(`Calculating… ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} Chudnovsky terms. Checkpointing progress.`);
+      setStatus(`Calculating… ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} Chudnovsky terms.`);
     } else if (m.type === "generation-phase") {
       if (m.phase === "compute")
         setStatus(`Computing ${m.totalDigits.toLocaleString()} digits with Chudnovsky binary splitting; reusing the saved checkpoint…`);
@@ -472,8 +471,10 @@ function getWorker() {
       const start = digits.length;
       digits += m.digits;
       checkpoint = m.checkpoint || checkpoint;
-      render();
-      setStatus(`Saving chunks… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%).`);
+      // Do not rebuild a potentially multi-million-character DOM text node
+      // after every stage. The worker runs off-thread; update only lightweight
+      // progress text until the final render.
+      setStatus(`Saving stage… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%).`);
       const baseSnapshot = m.baseDigits;
       chunkSaveQueue = chunkSaveQueue.then(() =>
         persistGenerationChunk(baseSnapshot, start, m.digits, m.checkpoint)
