@@ -153,9 +153,43 @@ self.onmessage = (event) => {
   try {
     if (m.type === "generate") {
       const started = performance.now();
-      const all = chudnovskyDigits(m.totalDigits);
+      const totalDigits = m.totalDigits;
+      if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
+      const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
+      let base, baseTerms;
+      const saved = m.checkpoint;
+      if (saved && Number.isSafeInteger(saved.terms) && saved.terms > 0 &&
+          saved.terms <= terms && typeof saved.P === "bigint" &&
+          typeof saved.Q === "bigint" && typeof saved.T === "bigint") {
+        base = { P: saved.P, Q: saved.Q, T: saved.T };
+        baseTerms = saved.terms;
+      } else if (m.already > 0) {
+        // One-time bootstrap for old caches that predate split checkpoints.
+        // Subsequent extensions reuse the saved triple and calculate only new terms.
+        baseTerms = Math.ceil(m.already / 14.1816474627) + 2;
+        base = bs(0, baseTerms, false);
+      } else {
+        baseTerms = 0;
+        base = { P: 1n, Q: 1n, T: 0n };
+      }
+      let combined = base;
+      if (baseTerms < terms) {
+        const extra = bs(baseTerms, terms, false);
+        combined = {
+          P: base.P * extra.P,
+          Q: base.Q * extra.Q,
+          T: base.T * extra.Q + base.P * extra.T
+        };
+      }
+      const scaleDigits = totalDigits + GUARD;
+      const scale = 10n ** BigInt(scaleDigits);
+      const sqrt10005 = isqrt(10005n * scale * scale);
+      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
+      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+      const all = integerAtScale.toString().padStart(totalDigits + 1, "0").slice(0, totalDigits + 1);
       const suffix = all.slice(m.already + 1);
-      self.postMessage({ type: "generated", digits: suffix, total: m.totalDigits,
+      self.postMessage({ type: "generated", digits: suffix, total: totalDigits,
+        checkpoint: { terms, P: combined.P, Q: combined.Q, T: combined.T },
         ms: performance.now() - started });
     } else if (m.type === "verify") {
       const started = performance.now();
