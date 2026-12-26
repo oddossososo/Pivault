@@ -112,9 +112,13 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        if (emitted == integer_digits) output.push_back('.');
-        output += digits;
-        emitted += width;
+        // Insert the decimal point at the exact digit boundary,
+        // even when that boundary falls inside the first 19-digit chunk.
+        for (char digit : digits) {
+            if (emitted == integer_digits) output.push_back('.');
+            output.push_back(digit);
+            ++emitted;
+        }
 
         if (output.size() >= OUTPUT_BUFFER_SIZE && !flush()) {
             std::cerr << "\nError: stdout write failed\n";
