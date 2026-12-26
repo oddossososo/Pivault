@@ -8,9 +8,10 @@ const B = 545140134n;
 function isqrt(n, decimalScale) {
   if (n < 0n) throw new RangeError("Square root of a negative integer");
   if (n < 2n) return n;
-  // sqrt(10005) is just over 100, so 101 * scale is a tight
-  // guaranteed upper bound. Reuse the already-built decimal scale.
-  let x = 101n * decimalScale;
+  // 100.1 is still a strict upper bound for sqrt(10005), but is
+  // much closer than 101. Fewer Newton divisions are needed at high precision.
+  // decimalScale is a power of ten, so this initial estimate is exact.
+  let x = (1001n * decimalScale) / 10n;
   for (;;) {
     const y = (x + n / x) >> 1n;
     if (y >= x) return x;
