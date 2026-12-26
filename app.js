@@ -105,9 +105,11 @@ async function readIndexedCache() {
       request.onerror = () => reject(request.error || new Error("Packed cache read failed"));
       tx.onabort = () => reject(tx.error || new Error("Packed cache read aborted"));
     }), 8000, "Packed cache read timed out");
-    if (packed instanceof ArrayBuffer) return unpackPi19(packed);
+    if (packed instanceof ArrayBuffer)
+      return { digits: unpackPi19(packed), packed: true };
     // Compatibility with the previous plain-string IndexedDB cache.
-    if (typeof packed === "string" && /^3[0-9]*$/.test(packed)) return packed;
+    if (typeof packed === "string" && /^3[0-9]*$/.test(packed))
+      return { digits: packed, packed: false };
     const legacy = await new Promise((resolve, reject) => {
       let tx;
       try { tx = db.transaction(DB_STORE, "readonly"); }
@@ -117,13 +119,21 @@ async function readIndexedCache() {
       request.onerror = () => reject(request.error || new Error("Legacy cache read failed"));
       tx.onabort = () => reject(tx.error || new Error("Legacy cache read aborted"));
     });
-    return typeof legacy === "string" && /^3[0-9]*$/.test(legacy) ? legacy : "3";
+    return {
+      digits: typeof legacy === "string" && /^3[0-9]*$/.test(legacy) ? legacy : "3",
+      packed: false
+    };
   } finally { db.close(); }
 }
 async function loadCache() {
   try {
     const cached = await readIndexedCache();
-    if (cached.length > 1) return cached;
+    if (cached.digits.length > 1) {
+      if (!cached.packed) {
+        try { await writeIndexedCache(cached.digits); } catch {}
+      }
+      return cached.digits;
+    }
   } catch {}
   // One-time migration from the old localStorage string cache.
   try {
