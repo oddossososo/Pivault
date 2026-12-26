@@ -361,8 +361,8 @@ async function setTotalDigits(target) {
   if (busy) return;
   const raw = String(target ?? "").trim();
   const desired = raw === "" ? NaN : Number(raw);
-  if (!Number.isSafeInteger(desired) || desired < 0 || desired > 100000000) {
-    setStatus("Enter a whole number from 0 to 100,000,000.");
+  if (!Number.isSafeInteger(desired) || desired < 0) {
+    setStatus("Enter a non-negative whole number within JavaScript's safe integer range.");
     return;
   }
   const current = digits.length - 1;
@@ -412,8 +412,8 @@ async function clearSplitCheckpoint() {
 }
 function adjustDigits(amount) {
   const n = Number(amount);
-  if (!Number.isSafeInteger(n) || n < -1000000 || n > 1000000 || n === 0) {
-    setStatus("Enter a non-zero adjustment from -1,000,000 to 1,000,000.");
+  if (!Number.isSafeInteger(n) || n === 0) {
+    setStatus("Enter a non-zero whole-number adjustment within JavaScript's safe integer range.");
     return;
   }
   if (n > 0) generate(n);
@@ -521,8 +521,8 @@ function getWorker() {
 function generate(amount) {
   if (busy) return;
   const n = Number(amount);
-  if (!Number.isSafeInteger(n) || n < 1 || n > 1000000) {
-    setStatus("Choose an addition from 1 to 1,000,000 digits.");
+  if (!Number.isSafeInteger(n) || n < 1 || !Number.isSafeInteger((digits.length - 1) + n)) {
+    setStatus("Choose a positive addition that keeps the total within JavaScript's safe integer range.");
     return;
   }
   const already = digits.length - 1, totalDigits = already + n;
