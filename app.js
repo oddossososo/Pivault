@@ -6,6 +6,8 @@ const CLOUD_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmF
 const DB_NAME = "pivault-cache", DB_STORE = "digits";
 let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "", checkpoint = null;
 let pendingStarted = 0;
+let cacheRevision = 0;
+let cloudSaveQueue = Promise.resolve();
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -225,24 +227,99 @@ async function restoreCloudBackup() {
   return restored;
 }
 async function saveCache() {
-  let local = "local cache unavailable", cloud = "cloud save failed";
-  let packed;
+  const snapshot = digits;
+  const revision = ++cacheRevision;
+  const packed = packPi19(snapshot);
+  await writeIndexedCache(snapshot);
+  try { localStorage.removeItem(STORE); } catch {}
+  cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
+  cloudSaveQueue.then(result => {
+    if (revision === cacheRevision)
+      setStatus(`Packed IndexedDB; cloud saved (${formatBytes(result.bytes)}).`);
+  }).catch(error => {
+    if (revision === cacheRevision)
+      setStatus(`Packed IndexedDB; cloud save failed: ${error?.message || String(error)}.`);
+  });
+  return "packed IndexedDB; cloud upload queued";
+}
+async function clearLocalCache() {
+  const db = await openDB();
   try {
-    packed = packPi19(digits);
-    await writeIndexedCache(digits);
-    try { localStorage.removeItem(STORE); } catch {}
-    local = "packed IndexedDB";
-  } catch (error) {
-    local = "local cache unavailable";
-  }
+    await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(DB_STORE, "readwrite");
+        const store = tx.objectStore(DB_STORE);
+        store.clear();
+        store.put(packPi19("3"), "pi19");
+      } catch (error) { reject(error); return; }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Cache clear failed"));
+      tx.onabort = () => reject(tx.error || new Error("Cache clear aborted"));
+    }), 12000, "Cache clear timed out");
+  } finally { db.close(); }
+  try { localStorage.removeItem(STORE); } catch {}
+}
+async function resetPiCache() {
+  if (busy) return;
+  if (!window.confirm("Clear all generated π digits and reset the local and cloud caches to 0 decimal digits?")) return;
+  setBusy(true);
   try {
-    if (!packed) packed = packPi19(digits);
-    const result = await uploadCloudBackup(packed);
-    cloud = `cloud saved (${formatBytes(result.bytes)})`;
+    digits = "3";
+    checkpoint = null;
+    matches = [];
+    matchIndex = -1;
+    lastQuery = "";
+    cacheRevision++;
+    await clearLocalCache();
+    await writeSplitCheckpoint(null).catch(() => {});
+    const packed = packPi19("3");
+    cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
+    await cloudSaveQueue;
+    render();
+    setStatus("Cache cleared. PiVault is reset to 0 decimal digits (3.). Local and Sydney cloud backups now contain only the starting digit.");
   } catch (error) {
-    cloud = `cloud save failed: ${error?.message || String(error)}`;
+    render();
+    setStatus("Local cache reset; cloud reset may have failed: " + (error?.message || String(error)));
+  } finally { setBusy(false); }
+}
+async function setTotalDigits(target) {
+  if (busy) return;
+  const desired = Number(target);
+  if (!Number.isSafeInteger(desired) || desired < 0 || desired > 100000000) {
+    setStatus("Set a total from 0 to 100,000,000 decimal digits.");
+    return;
   }
-  return `${local}; ${cloud}`;
+  const current = digits.length - 1;
+  const difference = desired - current;
+  if (difference === 0) {
+    setStatus(`Already at ${current.toLocaleString()} decimal digits.`);
+  } else if (difference > 0) {
+    generate(difference);
+  } else {
+    digits = digits.slice(0, desired + 1);
+    checkpoint = null;
+    matches = [];
+    matchIndex = -1;
+    lastQuery = "";
+    render();
+    setBusy(true);
+    try {
+      const saved = await saveCache();
+      setStatus(`Trimmed to ${desired.toLocaleString()} decimal digits. Split checkpoint reset; ${saved}.`);
+    } catch (error) {
+      setStatus("Digits trimmed in memory, but local cache save failed: " + (error?.message || String(error)));
+    } finally { setBusy(false); }
+  }
+}
+function adjustDigits(amount) {
+  const n = Number(amount);
+  if (!Number.isSafeInteger(n) || n < -1000000 || n > 1000000 || n === 0) {
+    setStatus("Enter a non-zero adjustment from -1,000,000 to 1,000,000.");
+    return;
+  }
+  if (n > 0) generate(n);
+  else setTotalDigits(Math.max(0, digits.length - 1 + n));
 }
 function setStatus(text) { $("status").textContent = text; }
 function setBusy(value) {
@@ -291,7 +368,8 @@ function getWorker() {
           checkpointStatus = "split checkpoint saved";
         }
       } catch { checkpointStatus = "checkpoint not saved (next reload may need a one-time rebuild)"; }
-      const storage = await saveCache();
+      let storage = "local cache save failed";
+      try { storage = await saveCache(); } catch (error) { storage += ": " + (error?.message || String(error)); }
       render();
       setBusy(false);
       setStatus(`Generated ${m.digits.length.toLocaleString()} new digits in ${m.ms.toFixed(0)} ms. ${checkpointStatus}. ${storage}.`);
@@ -314,7 +392,7 @@ function generate(amount) {
   if (busy) return;
   const n = Number(amount);
   if (!Number.isSafeInteger(n) || n < 1 || n > 1000000) {
-    setStatus("Choose a batch from 1 to 1,000,000 digits.");
+    setStatus("Choose an addition from 1 to 1,000,000 digits.");
     return;
   }
   const already = digits.length - 1, totalDigits = already + n;
@@ -325,7 +403,9 @@ function generate(amount) {
 }
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
-$("customGenerate").addEventListener("click", () => generate($("batchSize").value));
+$("customGenerate").addEventListener("click", () => adjustDigits($("batchSize").value));
+$("setDigits").addEventListener("click", () => setTotalDigits($("targetDigits").value));
+$("clearCache").addEventListener("click", resetPiCache);
 $("copyDigits").addEventListener("click", async () => {
   const value = digits[0] + "." + digits.slice(1);
   try {
