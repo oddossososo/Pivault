@@ -479,7 +479,12 @@ function getWorker() {
         persistGenerationChunk(baseSnapshot, start, m.digits, m.checkpoint)
       ).catch(error => {
         setStatus("Generation continues, but incremental save failed: " + (error?.message || String(error)));
-      });
+      }).then(() => new Promise(resolve => {
+        requestAnimationFrame(() => {
+          worker.postMessage({ type: "resume-frame" });
+          resolve();
+        });
+      }));
     } else if (m.type === "generation-complete") {
       await checkpointSaveQueue;
       await chunkSaveQueue;
