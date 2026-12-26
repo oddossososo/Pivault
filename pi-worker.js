@@ -203,7 +203,7 @@ self.onmessage = async (event) => {
         let processedTerms = 0;
         const extra = bs(firstNewTerm, stageTerms, false, () => {
           processedTerms++;
-          if (processedTerms % 128 === 0 || processedTerms === termsToAdd) {
+          if (processedTerms % 16 === 0 || processedTerms === termsToAdd) {
             self.postMessage({
               type: "term-progress",
               completedTerms: firstNewTerm + processedTerms,
