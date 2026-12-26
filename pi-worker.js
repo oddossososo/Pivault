@@ -156,9 +156,13 @@ self.onmessage = async (event) => {
       const totalDigits = m.totalDigits;
       const chunkSize = Number.isSafeInteger(m.chunkSize) ? Math.max(25000, Math.min(250000, m.chunkSize)) : 250000;
       if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
-      let current = m.already;
+      const current = m.already;
       if (!Number.isSafeInteger(current) || current < 0 || totalDigits <= current)
         throw new Error("Invalid requested digit range");
+
+      self.postMessage({ type: "generation-phase", phase: "compute", totalDigits });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
       let combined, baseTerms;
       const saved = m.checkpoint;
       if (saved && Number.isSafeInteger(saved.terms) && saved.terms > 0 &&
@@ -174,40 +178,43 @@ self.onmessage = async (event) => {
         combined = { P: 1n, Q: 1n, T: 0n };
       }
 
-      let firstChunk = true;
-      while (current < totalDigits) {
-        const target = Math.min(totalDigits, current + chunkSize);
-        const terms = Math.ceil(target / 14.1816474627) + 2;
-        if (baseTerms < terms) {
-          const extra = bs(baseTerms, terms, false);
-          combined = {
-            P: combined.P * extra.P,
-            Q: combined.Q * extra.Q,
-            T: combined.T * extra.Q + combined.P * extra.T
-          };
-        }
-        const scaleDigits = target + GUARD;
-        const scale = 10n ** BigInt(scaleDigits);
-        const sqrt10005 = isqrt(10005n * scale * scale);
-        const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
-        const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-        const all = integerAtScale.toString().padStart(target + 1, "0").slice(0, target + 1);
-        const suffix = all.slice(current + 1);
-        if (suffix.length !== target - current)
-          throw new Error("Generated chunk length did not match requested precision");
+      const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
+      if (baseTerms < terms) {
+        const extra = bs(baseTerms, terms, false);
+        combined = {
+          P: combined.P * extra.P,
+          Q: combined.Q * extra.Q,
+          T: combined.T * extra.Q + combined.P * extra.T
+        };
+      }
+      const scale = 10n ** BigInt(totalDigits + GUARD);
+      const sqrt10005 = isqrt(10005n * scale * scale);
+      const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
+      const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+      const all = integerAtScale.toString().padStart(totalDigits + 1, "0").slice(0, totalDigits + 1);
+      const suffix = all.slice(current + 1);
+      if (suffix.length !== totalDigits - current)
+        throw new Error("Generated output length did not match requested precision");
 
-        const nextCheckpoint = { terms, P: combined.P, Q: combined.Q, T: combined.T };
+      self.postMessage({ type: "generation-phase", phase: "saving", totalDigits });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      const nextCheckpoint = { terms, P: combined.P, Q: combined.Q, T: combined.T };
+      let offset = 0;
+      let firstChunk = true;
+      while (offset < suffix.length) {
+        const part = suffix.slice(offset, offset + chunkSize);
+        const finalChunk = offset + part.length === suffix.length;
         self.postMessage({
           type: "generated-chunk",
-          digits: suffix,
+          digits: part,
           totalDigits,
-          checkpoint: nextCheckpoint,
-          baseDigits: firstChunk ? m.baseDigits : null
+          checkpoint: finalChunk ? nextCheckpoint : null,
+          baseDigits: firstChunk ? m.baseDigits : null,
+          completedDigits: current + offset + part.length
         });
         firstChunk = false;
-        current = target;
-        baseTerms = terms;
-        // Yield to the worker event loop so progress messages reach the page.
+        offset += part.length;
         await new Promise(resolve => setTimeout(resolve, 0));
       }
       self.postMessage({ type: "generation-complete", totalDigits, ms: performance.now() - started });
