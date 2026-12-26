@@ -124,6 +124,27 @@ function generate(amount) {
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
 $("customGenerate").addEventListener("click", () => generate($("batchSize").value));
+$("copyDigits").addEventListener("click", async () => {
+  const value = digits;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const copied = document.execCommand("copy");
+      area.remove();
+      if (!copied) throw new Error("Clipboard access was blocked");
+    }
+    setStatus(`Copied ${(value.length - 1).toLocaleString()} decimal digits of π.`);
+  } catch {
+    setStatus("Could not copy automatically. Check clipboard permissions and try again.");
+  }
+});
 $("batchSize").addEventListener("keydown", e => { if(e.key==="Enter") generate($("batchSize").value); });
 $("verify").addEventListener("click", () => {
   if (busy) return;
