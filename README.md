@@ -1,36 +1,36 @@
 # PiVault
 
-A static, browser-based prototype for exploring decimal digits of π.
+A dependency-free static browser app for exploring decimal digits of π.
 
 ## Run locally
 
-Serve this directory with any static HTTP server (the page uses a Web Worker, so opening `index.html` directly as a `file://` URL may block it).
-
-For example:
+Serve this directory with any static HTTP server (Web Workers generally require HTTP rather than a `file://` URL):
 
 ```bash
 python3 -m http.server 8000
 ```
 
-Then open http://localhost:8000.
+Open http://localhost:8000.
 
-## Current prototype
+## Current browser engine
 
-- Generates decimal digits sequentially in a background Web Worker.
-- Generates 250 digits per request.
-- Saves generated digits in browser `localStorage`.
-- Searches digit sequences within the digits already generated on that browser.
-- Includes a clear-cache control.
-- Prototype cap: 5,000 digits after the decimal point.
+- Chudnovsky series with recursive binary splitting.
+- Native JavaScript `BigInt` fixed-point arithmetic.
+- Integer Newton square root and guard digits for decimal truncation.
+- Computation runs in `pi-worker.js`, separate from the UI.
+- No fixed 5,000-digit cap; requests are limited to 1,000,000 new digits per batch as a browser-safety guard.
+- Cache uses localStorage with IndexedDB fallback.
+- Search supports whitespace normalization, all matches, previous/next navigation, highlighting, and decimal-point-excluded positions.
+- Independent Bellard fixed-point cross-check and BBP leading-hexadecimal spot-check.
 
-## Important limits
+## Important limitations
 
-This is a working starter, not a trillion-digit π service. The current spigot algorithm is intended only for a small demonstration range. It cannot jump directly to an arbitrary decimal position, and searching only checks the locally generated range. Reaching hundreds of trillions of decimal digits requires major algorithm and compute infrastructure; generating on demand reduces stored data but does not remove the computation cost.
+This remains a browser prototype, not a trillion-digit computation service. Extending the decimal prefix recomputes the requested prefix with BigInt binary splitting, so later extensions become more expensive. Browser memory, CPU time, storage quotas and device stability impose practical limits even though the old 5,000-digit cap is gone.
 
-## HPC architecture
+The verification button performs useful independent implementation checks on a limited prefix. It is not a formal proof that every generated digit is correct. The BBP check compares leading hexadecimal digits derived independently; it does not claim to verify the hexadecimal position corresponding to the decimal tail.
 
-The record-scale C++20 computing blueprint is documented in [docs/HPC-ARCHITECTURE.md](docs/HPC-ARCHITECTURE.md). It covers Chudnovsky binary splitting, multiplication backends, out-of-core storage, checkpoint recovery, and independent verification. It is a design plan, not an implemented or running trillion-digit engine.
+The dedicated record-scale C++20 design is in [docs/HPC-ARCHITECTURE.md](docs/HPC-ARCHITECTURE.md). That architecture is a design document, not an implemented backend.
 
-## Deploy
+## Hosting
 
-The repository is a static site and can be hosted with GitHub Pages or another static host. Publish the repository root as the site directory.
+The app is static and can be hosted on GitHub Pages or any static file host. Keep `index.html`, `app.js`, and `pi-worker.js` at the same site path.
