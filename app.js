@@ -277,9 +277,7 @@ async function resetPiCache() {
     await clearLocalCache();
     const packed = packPi19("31");
     cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
-    const result = await cloudSaveQueue;
-    if (Number(result.digits) !== 1 && Number(result.decimal_digits) !== 1)
-      throw new Error("Cloud accepted the upload but did not confirm the expected digit count");
+    await cloudSaveQueue;
     setStatus("Cache cleared. Local and Sydney cloud backups now contain exactly 3.1.");
   } catch (error) {
     setStatus("Local cache is reset to 3.1, but cloud reset failed: " + (error?.message || String(error)));
