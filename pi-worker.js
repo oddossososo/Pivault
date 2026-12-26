@@ -214,7 +214,7 @@ self.onmessage = async (event) => {
       self.postMessage({ type: "generation-phase", phase: "saving", totalDigits });
       await new Promise(resolve => setTimeout(resolve, 0));
 
-      const nextCheckpoint = { terms, P: combined.P, Q: combined.Q, T: combined.T };
+      const nextCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
       let offset = 0;
       let firstChunk = true;
       while (offset < suffix.length) {
