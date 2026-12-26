@@ -457,11 +457,13 @@ function getWorker() {
   let chunkSaveQueue = Promise.resolve();
   let checkpointSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
-    if (m.type === "checkpoint-progress") {
+    if (m.type === "term-progress") {
+      setStatus(`Chudnovsky terms: ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} (${m.addedTerms.toLocaleString()} new terms); calculating one large balanced batch…`);
+    } else if (m.type === "checkpoint-progress") {
       // Keep the newest checkpoint in memory; it is persisted atomically with
       // the corresponding output chunk, avoiding a duplicate IndexedDB write.
       checkpoint = m.checkpoint;
-      setStatus(`Calculating… ${m.completedTerms.toLocaleString()} / ${m.totalTerms.toLocaleString()} Chudnovsky terms.`);
+      setStatus(`Combined all ${m.totalTerms.toLocaleString()} Chudnovsky terms; finalising π precision…`);
     } else if (m.type === "generation-phase") {
       if (m.phase === "compute")
         setStatus(`Computing ${m.totalDigits.toLocaleString()} digits with Chudnovsky binary splitting; reusing the saved checkpoint…`);
@@ -530,7 +532,7 @@ function generate(amount) {
   pendingStarted = performance.now();
   setBusy(true);
   setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
-  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, baseDigits:digits, chunkSize:250000});
+  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, baseDigits:digits});
 }
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
