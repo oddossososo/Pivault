@@ -44,31 +44,33 @@ function reduceTriple(P, Q, T, root) {
 // Raw binary splitting does no GCD work inside the recursion. Reducing
 // thousands of intermediate triples was a major CPU cost; reduce once at
 // each completed range instead. Child references are dropped immediately.
-function bsRaw(a, b, onLeaf) {
+function bsRaw(a, b, onLeaf, needP = true) {
   if (b - a === 1) {
     if (onLeaf) onLeaf();
-    if (a === 0) return { P: 1n, Q: 1n, T: A };
+    if (a === 0) return needP ? { P: 1n, Q: 1n, T: A } : { Q: 1n, T: A };
     const k = BigInt(a);
     const sixK = 6n * k;
     const P = (sixK - 5n) * (2n*k - 1n) * (sixK - 1n);
     const Q = (k*k*k) * C3_OVER_24;
     let T = P * (A + B*k);
     if (a & 1) T = -T;
-    return { P, Q, T };
+    return needP ? { P, Q, T } : { Q, T };
   }
 
   const m = (a + b) >> 1;
-  let left = bsRaw(a, m, onLeaf);
-  let right = bsRaw(m, b, onLeaf);
+  let left = bsRaw(a, m, onLeaf, true);
+  let right = bsRaw(m, b, onLeaf, true);
   const Q = left.Q * right.Q;
   const T = left.T * right.Q + left.P * right.T;
-  const P = left.P * right.P;
+  // At the top-level Chudnovsky split, P is never used by the final π
+  // formula. Skip this final large-integer multiplication on that path.
+  const P = needP ? left.P * right.P : undefined;
   left = null;
   right = null;
-  return { P, Q, T };
+  return needP ? { P, Q, T } : { Q, T };
 }
 function bs(a, b, isRoot = false, onLeaf = null) {
-  const raw = bsRaw(a, b, onLeaf);
+  const raw = bsRaw(a, b, onLeaf, !isRoot);
   return reduceTriple(raw.P, raw.Q, raw.T, isRoot);
 }
 
