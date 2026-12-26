@@ -531,7 +531,7 @@ function generate(amount) {
   const already = digits.length - 1, totalDigits = already + n;
   pendingStarted = performance.now();
   setBusy(true);
-  setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
+  setStatus(`Adding ${n.toLocaleString()} digits: ${already.toLocaleString()} → ${totalDigits.toLocaleString()} total. Calculating with Chudnovsky…`);
   getWorker().postMessage({type:"generate", totalDigits, already, checkpoint, baseDigits:digits});
 }
 document.querySelectorAll("[data-add]").forEach(button =>
