@@ -1,0 +1,30 @@
+name: Native HPC engine smoke test
+
+on:
+  push:
+    paths:
+      - "hpc/**"
+      - ".github/workflows/hpc-smoke.yml"
+  pull_request:
+    paths:
+      - "hpc/**"
+      - ".github/workflows/hpc-smoke.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GMP
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ libgmp-dev
+      - name: Build
+        run: g++ -O3 -DNDEBUG -std=c++20 -pthread hpc/pi_hpc.cpp -lgmpxx -lgmp -o pi_hpc
+      - name: Calculate and verify 100 digits
+        run: |
+          ./pi_hpc 100 2 pi-smoke.txt
+          expected='3.1415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679'
+          actual="$(tr -d '\r\n' < pi-smoke.txt)"
+          test "$actual" = "$expected"
