@@ -232,25 +232,18 @@ self.onmessage = async (event) => {
       const scaleDigits = stageTarget + GUARD;
       const scale = 10n ** BigInt(scaleDigits);
       let sqrt10005, quotient, remainder;
-      const canExtendPrecision =
-        termsUnchanged &&
+      const canExtendSqrt =
         saved && saved.piDigits === current &&
         saved.sqrtDigits === current + GUARD &&
-        typeof saved.sqrtRoot === "bigint" &&
-        typeof saved.quotient === "bigint" &&
-        typeof saved.remainder === "bigint" &&
-        saved.Q === combined.Q && saved.T === combined.T;
+        typeof saved.sqrtRoot === "bigint";
 
-      if (canExtendPrecision) {
+      if (canExtendSqrt) {
         // Extend the fixed-point square root from its previous exact floor.
-        // The old root is a lower bound; Newton converges in roughly one
-        // iteration when only a few decimal places are appended.
+        // The old root is a lower bound; (oldRoot + 1) * factor is an upper
+        // bound, so Newton converges in very few large-integer iterations.
         const addedDigits = stageTarget - current;
         const factor = 10n ** BigInt(addedDigits);
-        const nextScale = scale;
-        const radicand = 10005n * nextScale * nextScale;
-        // (oldRoot + 1) * factor is a strict upper bound because the
-        // previous fixed-point root was rounded down by less than one unit.
+        const radicand = 10005n * scale * scale;
         let root = (saved.sqrtRoot + 1n) * factor;
         for (;;) {
           const next = (root + radicand / root) >> 1n;
@@ -260,9 +253,21 @@ self.onmessage = async (event) => {
         while (root * root > radicand) root--;
         while ((root + 1n) * (root + 1n) <= radicand) root++;
         sqrt10005 = root;
+      } else {
+        // Legacy checkpoint or first run: seed an exact root for future extensions.
+        sqrt10005 = isqrt(10005n * scale * scale, scale);
+      }
 
+      const sameSeries = canExtendSqrt &&
+        saved.Q === combined.Q && saved.T === combined.T &&
+        typeof saved.quotient === "bigint" &&
+        typeof saved.remainder === "bigint";
+
+      if (sameSeries) {
         // Carry the exact quotient remainder forward instead of dividing
         // million-digit integers again. This is valid while Q/T is unchanged.
+        const addedDigits = stageTarget - current;
+        const factor = 10n ** BigInt(addedDigits);
         const scaledRemainder =
           saved.remainder * factor +
           426880n * combined.Q * (sqrt10005 - saved.sqrtRoot * factor);
@@ -270,9 +275,7 @@ self.onmessage = async (event) => {
         quotient = saved.quotient * factor + extraQuotient;
         remainder = scaledRemainder % combined.T;
       } else {
-        // First run, legacy checkpoint, or a new Chudnovsky term: seed an
-        // exact square-root and division checkpoint for subsequent extensions.
-        sqrt10005 = isqrt(10005n * scale * scale, scale);
+        // A new Chudnovsky term changes Q/T, so refresh only the division.
         const numerator = 426880n * sqrt10005 * combined.Q;
         quotient = numerator / combined.T;
         remainder = numerator % combined.T;
