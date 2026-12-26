@@ -5,12 +5,12 @@ const C3_OVER_24 = 10939058860032000n;
 const A = 13591409n;
 const B = 545140134n;
 
-function isqrt(n, decimalScaleDigits) {
+function isqrt(n, decimalScale) {
   if (n < 0n) throw new RangeError("Square root of a negative integer");
   if (n < 2n) return n;
-  // Here n = 10005 * 10^(2*decimalScaleDigits). A decimal upper
-  // estimate avoids converting this enormous BigInt to a binary string.
-  let x = 10n ** BigInt(decimalScaleDigits + 2);
+  // sqrt(10005) is just over 100, so 101 * scale is a tight
+  // guaranteed upper bound. Reuse the already-built decimal scale.
+  let x = 101n * decimalScale;
   for (;;) {
     const y = (x + n / x) >> 1n;
     if (y >= x) return x;
@@ -48,8 +48,9 @@ function bsRaw(a, b) {
   if (b - a === 1) {
     if (a === 0) return { P: 1n, Q: 1n, T: A };
     const k = BigInt(a);
-    const P = (6n*k - 5n) * (2n*k - 1n) * (6n*k - 1n);
-    const Q = k*k*k*C3_OVER_24;
+    const sixK = 6n * k;
+    const P = (sixK - 5n) * (2n*k - 1n) * (sixK - 1n);
+    const Q = (k*k*k) * C3_OVER_24;
     let T = P * (A + B*k);
     if (a & 1) T = -T;
     return { P, Q, T };
@@ -76,7 +77,7 @@ function chudnovskyDigits(digits) {
   const { Q, T } = bs(0, terms, true);
   const scaleDigits = digits + GUARD;
   const scale = 10n ** BigInt(scaleDigits);
-  const sqrt10005 = isqrt(10005n * scale * scale, scaleDigits);
+  const sqrt10005 = isqrt(10005n * scale * scale, scale);
   const piScaled = (426880n * sqrt10005 * Q) / T;
   const integerAtScale = piScaled / (10n ** BigInt(GUARD));
   return integerAtScale.toString().padStart(digits + 1, "0").slice(0, digits + 1);
@@ -219,7 +220,7 @@ self.onmessage = async (event) => {
         }
 
         const scale = 10n ** BigInt(stageTarget + GUARD);
-        const sqrt10005 = isqrt(10005n * scale * scale, stageTarget + GUARD);
+        const sqrt10005 = isqrt(10005n * scale * scale, scale);
         const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
         const integerAtScale = piScaled / (10n ** BigInt(GUARD));
         const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
