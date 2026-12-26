@@ -29,6 +29,76 @@
 </section>
 <section class="panel"><div class="verifyline"><h2 class="section-title" style="margin:0">Accuracy checks</h2><span id="verifyBadge" class="badge">Not checked</span><button id="verify" class="secondary">Verify accuracy</button></div><p class="hint" id="verifyResult">Bellard fixed-point cross-check (up to 70 decimal digits) plus an independent BBP leading hexadecimal spot-check.</p><p class="tiny">These are useful implementation checks, not a formal proof of every generated digit. The BBP check validates the leading hexadecimal fraction, not the hexadecimal position corresponding to the decimal tail.</p></section>
 <section class="panel"><h2 class="section-title">Find a sequence</h2><div class="searchrow"><input id="needle" inputmode="numeric" placeholder="e.g. 314159 or 3.14159" aria-label="Digit sequence"><button id="find">Search</button></div><div class="actions"><button class="secondary" id="previous">Previous match</button><button class="secondary" id="next">Next match</button><button class="secondary" id="moreSearch" hidden>Generate more and search again</button></div><p class="hint" id="result">Search checks every occurrence in the currently generated range. Decimal positions exclude the leading 3.</p></section>
+<section class="panel" id="birthdayPanel">
+<h2 class="section-title">Birthday finder</h2>
+<p class="hint">Search π for a date pattern. If it is not in your current cache, PiVault can generate more digits and search again automatically.</p>
+<div class="searchrow">
+<input id="birthdayDate" type="date" aria-label="Birthday date">
+<select id="birthdayFormat" aria-label="Birthday format" style="background:#0a1120;border:1px solid var(--line);border-radius:10px;padding:10px;color:var(--text)">
+<option value="ddmmyy">DDMMYY</option><option value="mmddyyyy">MMDDYYYY</option>
+</select>
+<button id="birthdayStart">Find birthday</button>
+<button class="secondary" id="birthdayStop" disabled>Stop</button>
+</div>
+<p class="status" id="birthdayStatus" aria-live="polite">Choose a date to search for it in the generated digits.</p>
+<p class="tiny">Automatic searching keeps adding the amount set in “Digit adjustment” above. It can use substantial time, memory and storage; stop it whenever you want.</p>
+</section>
 <section class="panel"><h2 class="section-title">How PiVault works</h2><p class="hint">Chudnovsky binary splitting calculates a requested prefix using exact BigInt arithmetic. PiVault saves the exact P/Q/T split state in IndexedDB, then extends that state with only the newly required terms on later local generations. An integer Newton square root and integer division produce the decimal prefix with guard digits. Cached digits are stored in IndexedDB as little-endian base-10^19 uint64 chunks (about 8 bytes per 19 digits). The compact .pi19 export can be decoded with tools/pi19_decode.cpp.</p><p class="hint">PiVault automatically backs up its compact PI19LE01 cache to Sydney cloud storage after each completed generation. A new device restores the latest backup automatically when it has no local digits.</p></section>
 <footer>PiVault · Experimental π explorer · No account required · No external runtime dependencies</footer>
-</main><script src="app.js"></script></body></html>
+</main><script>
+(() => {
+  const byId = id => document.getElementById(id);
+  let timer = null;
+  let active = false;
+  const status = message => { byId("birthdayStatus").textContent = message; };
+  function stop(message) {
+    active = false;
+    if (timer !== null) clearInterval(timer);
+    timer = null;
+    byId("birthdayStop").disabled = true;
+    byId("birthdayStart").disabled = false;
+    if (message) status(message);
+  }
+  function makePattern() {
+    const raw = byId("birthdayDate").value;
+    if (!raw) return null;
+    const [year, month, day] = raw.split("-");
+    return byId("birthdayFormat").value === "mmddyyyy"
+      ? month + day + year
+      : day + month + year.slice(-2);
+  }
+  function checkProgress() {
+    if (!active) return;
+    const result = byId("result").textContent;
+    if (result.startsWith("Match ")) {
+      stop("Birthday pattern " + byId("needle").value + " found! " + result);
+      return;
+    }
+    const more = byId("moreSearch");
+    if (!more.hidden && !more.disabled) {
+      status("Not found yet. Generating another batch, then searching again…");
+      more.click();
+    }
+  }
+  byId("birthdayStart").addEventListener("click", () => {
+    if (active) return;
+    const pattern = makePattern();
+    if (!pattern) { status("Choose a birthday first."); return; }
+    byId("needle").value = pattern;
+    byId("find").click();
+    const result = byId("result").textContent;
+    if (result.startsWith("Match ")) {
+      status("Birthday pattern " + pattern + " found! " + result);
+      return;
+    }
+    active = true;
+    byId("birthdayStop").disabled = false;
+    byId("birthdayStart").disabled = true;
+    status("Searching for " + pattern + " in the current cache…");
+    timer = setInterval(checkProgress, 350);
+    checkProgress();
+  });
+  byId("birthdayStop").addEventListener("click", () => stop("Birthday search stopped. Generated digits are kept."));
+})();
+</script>
+<script src="app.js"></script></body></html>
