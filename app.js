@@ -229,7 +229,7 @@ async function persistGenerationChunk(baseDigits, start, chunk, savedCheckpoint)
           if (baseReq.result === undefined) store.put(baseDigits, "generation-base");
         };
         store.put(chunk, "pi-chunk-" + String(start).padStart(12, "0"));
-        store.put(savedCheckpoint, "split-checkpoint");
+        if (savedCheckpoint) store.put(savedCheckpoint, "split-checkpoint");
       } catch (error) { reject(error); return; }
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error("Incremental chunk save failed"));
@@ -456,12 +456,17 @@ function getWorker() {
   worker = new Worker("pi-worker.js");
   let chunkSaveQueue = Promise.resolve();
   worker.onmessage = async ({data:m}) => {
-    if (m.type === "generated-chunk") {
+    if (m.type === "generation-phase") {
+      if (m.phase === "compute")
+        setStatus(`Computing ${m.totalDigits.toLocaleString()} digits with Chudnovsky binary splitting; reusing the saved checkpoint…`);
+      else if (m.phase === "saving")
+        setStatus("Calculation complete. Streaming and saving digit chunks locally…");
+    } else if (m.type === "generated-chunk") {
       const start = digits.length;
       digits += m.digits;
       checkpoint = m.checkpoint || checkpoint;
       render();
-      setStatus(`Generating… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%). Saving progress locally.`);
+      setStatus(`Saving chunks… ${(digits.length-1).toLocaleString()} / ${m.totalDigits.toLocaleString()} digits (${Math.floor(100*(digits.length-1)/m.totalDigits)}%).`);
       const baseSnapshot = m.baseDigits;
       chunkSaveQueue = chunkSaveQueue.then(() =>
         persistGenerationChunk(baseSnapshot, start, m.digits, m.checkpoint)
