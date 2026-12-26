@@ -4,7 +4,7 @@ const CLOUD_URL = "https://amudwycmatppwjgyhxwx.supabase.co/functions/v1/pi-clou
 const CLOUD_API_KEY = "sb_publishable_iCVJEA_Gv4RT1denBafvfQ_XrC8G6Sp";
 const CLOUD_ANON_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFtdWR3eWNtYXRwcHdqZ3loeHd4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgyNzU1MTAsImV4cCI6MjExMzg1MTUxMH0.eQ0OmSUHPS-ADXVHPmbtkJV-HmU-zX7Z1cwybWAfjxA";
 const DB_NAME = "pivault-cache", DB_STORE = "digits";
-let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "";
+let digits = "3", worker, busy = false, matches = [], matchIndex = -1, lastQuery = "", checkpoint = null;
 let pendingStarted = 0;
 
 function openDB() {
@@ -126,6 +126,35 @@ async function readIndexedCache() {
       digits: typeof legacy === "string" && /^3[0-9]*$/.test(legacy) ? legacy : "3",
       packed: false
     };
+  } finally { db.close(); }
+}
+async function readSplitCheckpoint() {
+  const db = await openDB();
+  try {
+    return await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try { tx = db.transaction(DB_STORE, "readonly"); }
+      catch (error) { reject(error); return; }
+      const request = tx.objectStore(DB_STORE).get("split-checkpoint");
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error("Checkpoint read failed"));
+      tx.onabort = () => reject(tx.error || new Error("Checkpoint read aborted"));
+    }), 8000, "Checkpoint read timed out");
+  } finally { db.close(); }
+}
+async function writeSplitCheckpoint(value) {
+  const db = await openDB();
+  try {
+    await withTimeout(new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(DB_STORE, "readwrite");
+        tx.objectStore(DB_STORE).put(value, "split-checkpoint");
+      } catch (error) { reject(error); return; }
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error || new Error("Checkpoint write failed"));
+      tx.onabort = () => reject(tx.error || new Error("Checkpoint write aborted"));
+    }), 12000, "Checkpoint write timed out");
   } finally { db.close(); }
 }
 async function loadCache() {
@@ -252,10 +281,18 @@ function getWorker() {
   worker.onmessage = async ({data:m}) => {
     if (m.type === "generated") {
       digits += m.digits;
+      checkpoint = m.checkpoint || checkpoint;
+      let checkpointStatus = "checkpoint kept in memory";
+      try {
+        if (checkpoint) {
+          await writeSplitCheckpoint(checkpoint);
+          checkpointStatus = "split checkpoint saved";
+        }
+      } catch { checkpointStatus = "checkpoint not saved (next reload may need a one-time rebuild)"; }
       const storage = await saveCache();
       render();
       setBusy(false);
-      setStatus(`Generated ${m.digits.length.toLocaleString()} digits in ${m.ms.toFixed(0)} ms. Cache: ${storage}.`);
+      setStatus(`Generated ${m.digits.length.toLocaleString()} new digits in ${m.ms.toFixed(0)} ms. ${checkpointStatus}. Cache: ${storage}.`);
       if (lastQuery) runSearch(true);
     } else if (m.type === "verified") {
       setBusy(false);
@@ -282,7 +319,7 @@ function generate(amount) {
   pendingStarted = performance.now();
   setBusy(true);
   setStatus(`Calculating ${totalDigits.toLocaleString()} total decimal digits with Chudnovsky binary splitting…`);
-  getWorker().postMessage({type:"generate", totalDigits, already});
+  getWorker().postMessage({type:"generate", totalDigits, already, checkpoint});
 }
 document.querySelectorAll("[data-add]").forEach(button =>
   button.addEventListener("click", () => generate(Number(button.dataset.add))));
@@ -374,4 +411,10 @@ $("find").addEventListener("click",()=>runSearch(true));
 $("needle").addEventListener("keydown",e=>{if(e.key==="Enter")runSearch(true);});
 $("next").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex+1)%matches.length;showMatch();}});
 $("previous").addEventListener("click",()=>{if(matches.length){matchIndex=(matchIndex-1+matches.length)%matches.length;showMatch();}});
-(async()=>{digits=await loadCache();render();setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits.`);})();
+(async()=>{
+  const [cachedDigits, savedCheckpoint] = await Promise.all([loadCache(), readSplitCheckpoint().catch(() => null)]);
+  digits = cachedDigits;
+  checkpoint = savedCheckpoint;
+  render();
+  setStatus(`Loaded ${(digits.length-1).toLocaleString()} cached decimal digits${checkpoint ? " and a reusable calculation checkpoint" : ""}.`);
+})();
