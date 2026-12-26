@@ -404,7 +404,7 @@ function showMatch() {
   const start=Math.max(0, at-80), end=Math.min(digits.length, at+q.length+120);
   const displaySlice = (from, to) => {
     if (from >= to) return "";
-    if (from === 0) return digits.slice(0, 1) + (to > 1 ? "." : "") + digits.slice(1, to);
+    if (from === 0) return digits.slice(0, 1) + "." + digits.slice(1, to);
     if (from === 1) return "." + digits.slice(1, to);
     return digits.slice(from, to);
   };
