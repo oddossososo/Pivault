@@ -251,7 +251,7 @@ async function clearLocalCache() {
         tx = db.transaction(DB_STORE, "readwrite");
         const store = tx.objectStore(DB_STORE);
         store.clear();
-        store.put(packPi19("3"), "pi19");
+        store.put(packPi19("31"), "pi19");
       } catch (error) { reject(error); return; }
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error("Cache clear failed"));
@@ -262,10 +262,10 @@ async function clearLocalCache() {
 }
 async function resetPiCache() {
   if (busy) return;
-  if (!window.confirm("Clear all generated π digits and reset the local and cloud caches to 0 decimal digits?")) return;
+  if (!window.confirm("Clear all generated π digits and reset the local and cloud caches to 1 decimal digit (3.1)?")) return;
   setBusy(true);
   try {
-    digits = "3";
+    digits = "31";
     checkpoint = null;
     matches = [];
     matchIndex = -1;
@@ -273,11 +273,11 @@ async function resetPiCache() {
     cacheRevision++;
     await clearLocalCache();
     await writeSplitCheckpoint(null).catch(() => {});
-    const packed = packPi19("3");
+    const packed = packPi19("31");
     cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() => uploadCloudBackup(packed));
     await cloudSaveQueue;
     render();
-    setStatus("Cache cleared. PiVault is reset to 0 decimal digits (3.). Local and Sydney cloud backups now contain only the starting digit.");
+    setStatus("Cache cleared. PiVault is reset to 1 decimal digit (3.1). Local and Sydney cloud backups now contain 3.1.");
   } catch (error) {
     render();
     setStatus("Local cache reset; cloud reset may have failed: " + (error?.message || String(error)));
