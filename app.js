@@ -146,7 +146,9 @@ async function writeIndexedCache(value) {
       let tx;
       try {
         tx = db.transaction(DB_STORE, "readwrite");
-        tx.objectStore(DB_STORE).put(packed, "pi19");
+        const store = tx.objectStore(DB_STORE);
+        store.put(packed, "pi19");
+        store.delete("digits"); // Remove the older uncompressed IndexedDB copy.
       } catch (error) { reject(error); return; }
       tx.oncomplete = resolve;
       tx.onerror = () => reject(tx.error || new Error("Packed cache write failed"));
