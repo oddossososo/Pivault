@@ -79,9 +79,13 @@ function render() {
   $("position").textContent = digits.length > 1 ? "1–"+(digits.length-1).toLocaleString() : "—";
   $("storage").textContent = formatBytes(bytesFor(digits));
   $("pib").textContent = (bytesFor(digits)/Math.pow(1024,5)).toExponential(2)+" PiB";
-  const body = digits.slice(1);
-  $("digits").textContent = "3.";
-  $("digits").append(document.createTextNode(body.replace(/(.{60})/g, "$1 ")));
+  const output = $("digits");
+  output.replaceChildren();
+  // Keep the displayed number continuous, but append it in 250-character
+  // pieces so the browser does not need one enormous text-node operation.
+  for (let start = 0; start < digits.length; start += 250) {
+    output.appendChild(document.createTextNode(digits.slice(start, start + 250)));
+  }
 }
 function getWorker() {
   if (worker) return worker;
