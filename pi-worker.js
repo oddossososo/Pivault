@@ -1,6 +1,149 @@
-// Incremental Rabinowitz–Wagon spigot worker; supports the first 5,000 decimal places.
-const CAPACITY=5000;
-let a=null,predigit=0,nines=0,started=false,pending="";
-function init(already){const len=Math.floor(CAPACITY*10/3)+1;a=new Array(len).fill(2);predigit=0;nines=0;started=true;let seed="";while(seed.length<already+2)seed+=step();pending=seed.slice(already+2);}
-function step(){let q=0;for(let i=a.length-1;i>=0;i--){const x=10*a[i]+q*(i+1);const d=2*(i+1)-1;a[i]=x%d;q=Math.floor(x/d);}a[0]=q%10;q=Math.floor(q/10);let out="";if(q===9)nines++;else if(q===10){out=String(predigit+1)+"0".repeat(nines);predigit=0;nines=0;}else{out=String(predigit)+"9".repeat(nines);predigit=q;nines=0;}return out;}
-self.onmessage=e=>{const {type,count,already}=e.data;if(type!=="generate")return;try{if(already+count>CAPACITY)throw new Error("Prototype limit reached (5,000 decimal places).");if(!started)init(already);let out=pending;pending="";while(out.length<count)out+=step();pending=out.slice(count);out=out.slice(0,count);self.postMessage({type:"chunk",digits:out});self.postMessage({type:"done"});}catch(err){self.postMessage({type:"error",message:err.message});}};
+// PiVault worker: exact Chudnovsky binary splitting + independent checks.
+// Native BigInt only. All expensive work runs off the UI thread.
+const GUARD = 32;
+const C3_OVER_24 = 10939058860032000n;
+const A = 13591409n;
+const B = 545140134n;
+
+function isqrt(n) {
+  if (n < 0n) throw new RangeError("Square root of a negative integer");
+  if (n < 2n) return n;
+  let x = 1n << (BigInt(n.toString(2).length) + 1n >> 1n);
+  for (;;) {
+    const y = (x + n / x) >> 1n;
+    if (y >= x) return x;
+    x = y;
+  }
+}
+
+// Chudnovsky binary splitting on [a,b).
+function bs(a, b) {
+  if (b - a === 1) {
+    if (a === 0) return { P: 1n, Q: 1n, T: A };
+    const k = BigInt(a);
+    const P = (6n*k - 5n) * (2n*k - 1n) * (6n*k - 1n);
+    const Q = k*k*k*C3_OVER_24;
+    let T = P * (A + B*k);
+    if (a & 1) T = -T;
+    return { P, Q, T };
+  }
+  const m = (a + b) >> 1;
+  const L = bs(a, m), R = bs(m, b);
+  return {
+    P: L.P * R.P,
+    Q: L.Q * R.Q,
+    T: L.T * R.Q + L.P * R.T
+  };
+}
+
+function chudnovskyDigits(digits) {
+  if (!Number.isSafeInteger(digits) || digits < 1) throw new Error("Invalid precision");
+  const terms = Math.ceil(digits / 14.1816474627) + 2;
+  const { Q, T } = bs(0, terms);
+  const scaleDigits = digits + GUARD;
+  const scale = 10n ** BigInt(scaleDigits);
+  const sqrt10005 = isqrt(10005n * scale * scale);
+  const piScaled = (426880n * sqrt10005 * Q) / T;
+  const integerAtScale = piScaled / (10n ** BigInt(GUARD));
+  return integerAtScale.toString().padStart(digits + 1, "0").slice(0, digits + 1);
+}
+
+// User-supplied Bellard series, evaluated independently in fixed point.
+// It is used as a bounded cross-check, not as a proof of all output digits.
+function bellardFixed(digits) {
+  const guard = 35;
+  const scale = 10n ** BigInt(digits + guard);
+  let sum = 0n;
+  const coeffs = [
+    [-32n, 4n, 1n], [-1n, 4n, 3n], [256n, 10n, 1n],
+    [-64n, 10n, 3n], [-4n, 10n, 5n], [-4n, 10n, 7n], [1n, 10n, 9n]
+  ];
+  for (let n = 0; n < (digits + guard) * 4; n++) {
+    const pow = 1n << BigInt(6 + 10*n);
+    let bracket = 0n;
+    for (const [c, mul, add] of coeffs) {
+      bracket += (c * scale) / (pow * (mul*BigInt(n) + add));
+    }
+    sum += (n & 1) ? -bracket : bracket;
+    if (pow > scale * 1000n) break;
+  }
+  const value = sum / (10n ** BigInt(guard));
+  return value.toString().padStart(digits + 1, "0").slice(0, digits + 1);
+}
+
+function bbpHexDigits(n, count) {
+  const frac = (x) => x - Math.floor(x);
+  function S(j) {
+    let s = 0;
+    for (let k = 0; k <= n; k++) {
+      const d = 8*k + j;
+      let r = 1;
+      for (let p = 0; p < n-k; p++) r = (r * 16) % d;
+      s = frac(s + r / d);
+    }
+    for (let k = n+1, p=1; k <= n+120; k++, p++) {
+      const term = Math.pow(16, -p) / (8*k+j);
+      if (term < 1e-18) break;
+      s = frac(s + term);
+    }
+    return s;
+  }
+  let x = frac(4*S(1) - 2*S(4) - S(5) - S(6));
+  let out = "";
+  const hex = "0123456789ABCDEF";
+  for (let i=0; i<count; i++) {
+    x *= 16;
+    const d = Math.floor(x);
+    out += hex[d];
+    x -= d;
+  }
+  return out;
+}
+
+function decimalFractionToHex(decimalDigits, count) {
+  const D = BigInt(decimalDigits.length - 1);
+  const den = 10n ** D;
+  let rem = BigInt(decimalDigits) - 3n*den;
+  const hex = "0123456789ABCDEF";
+  let out = "";
+  for (let i=0; i<count; i++) {
+    rem *= 16n;
+    const digit = rem / den;
+    out += hex[Number(digit)];
+    rem %= den;
+  }
+  return out;
+}
+
+self.onmessage = (event) => {
+  const m = event.data || {};
+  try {
+    if (m.type === "generate") {
+      const started = performance.now();
+      const all = chudnovskyDigits(m.totalDigits);
+      const suffix = all.slice(m.already + 1);
+      self.postMessage({ type: "generated", digits: suffix, total: m.totalDigits,
+        ms: performance.now() - started });
+    } else if (m.type === "verify") {
+      const started = performance.now();
+      const decimal = String(m.digits || "");
+      const checkDigits = Math.min(70, decimal.length - 1);
+      if (checkDigits < 20) throw new Error("Generate at least 20 decimal digits before verification.");
+      const actual = decimal.slice(0, checkDigits + 1);
+      const bellard = bellardFixed(checkDigits);
+      const bellardMatch = actual === bellard;
+      // BBP is checked against the hexadecimal representation of the same
+      // computed pi prefix. It is a leading-fraction spot-check, not a
+      // decimal-position-equivalent tail check.
+      const hexCount = 8;
+      const bbp = bbpHexDigits(0, hexCount);
+      const converted = decimalFractionToHex(decimal.slice(0, checkDigits + 1), hexCount);
+      const bbpMatch = bbp === converted;
+      self.postMessage({ type: "verified", bellardMatch, bbpMatch,
+        checkedDecimalDigits: checkDigits, bbp, converted,
+        ms: performance.now() - started });
+    }
+  } catch (err) {
+    self.postMessage({ type: "error", message: err && err.message ? err.message : String(err) });
+  }
+};
