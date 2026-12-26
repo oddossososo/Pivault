@@ -282,9 +282,20 @@ self.onmessage = async (event) => {
       }
 
       const integerAtScale = quotient / (10n ** BigInt(GUARD));
-      const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
-      const suffix = all.slice(current + 1);
-      if (suffix.length !== stageTarget - current)
+      const addedDigits = stageTarget - current;
+      let suffix;
+      if (addedDigits <= 4096) {
+        // For small extensions, convert only the new low-order decimal digits.
+        // Modulo by 10^N is cheap for small N and avoids stringifying the
+        // entire million-digit BigInt just to return one or a few digits.
+        const suffixModulus = 10n ** BigInt(addedDigits);
+        suffix = (integerAtScale % suffixModulus).toString().padStart(addedDigits, "0");
+      } else {
+        // Large bulk additions are better served by one sequential conversion.
+        const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
+        suffix = all.slice(current + 1);
+      }
+      if (suffix.length !== addedDigits)
         throw new Error("Generated output length did not match the requested extension");
 
       const stageCheckpoint = {
