@@ -223,9 +223,16 @@ self.onmessage = async (event) => {
         const sqrt10005 = isqrt(10005n * scale * scale, scale);
         const piScaled = (426880n * sqrt10005 * combined.Q) / combined.T;
         const integerAtScale = piScaled / (10n ** BigInt(GUARD));
-        const all = integerAtScale.toString().padStart(stageTarget + 1, "0").slice(0, stageTarget + 1);
-        const suffix = all.slice(completedDigits + 1);
-        if (suffix.length !== stageTarget - completedDigits)
+        // The existing base is already stored and trusted. Extract only the
+        // newly generated N-digit suffix; never stringify or slice the B-digit
+        // prefix again. The combined Chudnovsky quotient still determines the
+        // correct boundary digits, but the old decimal text is not rebuilt.
+        const newDigitCount = stageTarget - completedDigits;
+        const suffixModulus = 10n ** BigInt(newDigitCount);
+        const suffix = (integerAtScale % suffixModulus)
+          .toString()
+          .padStart(newDigitCount, "0");
+        if (suffix.length !== newDigitCount)
           throw new Error("Generated output length did not match the current output stage");
 
         const stageCheckpoint = { terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T };
