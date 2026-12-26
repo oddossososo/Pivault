@@ -190,7 +190,7 @@ self.onmessage = async (event) => {
       const terms = Math.ceil(totalDigits / 14.1816474627) + 2;
       // Larger output stages avoid repeatedly converting the entire growing
       // prefix to decimal text. This cuts quadratic conversion overhead.
-      const generationBatchDigits = 250000;
+      const generationBatchDigits = 1000000;
       let completedDigits = current;
       while (completedDigits < totalDigits) {
         const stageTarget = Math.min(totalDigits, completedDigits + generationBatchDigits);
