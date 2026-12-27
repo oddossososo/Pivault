@@ -131,6 +131,32 @@ void reportPeakRss() {
 #endif
 }
 }
+
+extern "C" int pi_resume_import_state(
+    const char* path, const char* digits, const char* terms,
+    const char* p, const char* q, const char* t,
+    const char* root, const char* sqrtRem,
+    const char* quotient, const char* divRem) {
+  try {
+    State s;
+    s.digits=parse(digits,"saved digit count");
+    s.terms=parse(terms,"saved term count");
+    auto set=[&](mpz_class& value,const char* raw) {
+      return raw && mpz_set_str(value.get_mpz_t(),raw,10)==0;
+    };
+    if(!set(s.series.p,p) || !set(s.series.q,q) || !set(s.series.t,t) ||
+       !set(s.root,root) || !set(s.sqrtRem,sqrtRem) ||
+       !set(s.quotient,quotient) || !set(s.divRem,divRem))
+      return 2;
+    if(s.series.p<=0 || s.series.q<=0 || s.series.t<=0 ||
+       s.root<=0 || s.sqrtRem<0 || s.sqrtRem>=2*s.root+1 ||
+       s.quotient<=0 || s.divRem<0 || s.divRem>=s.series.t)
+      return 3;
+    save(path,s);
+    return 0;
+  } catch(...) { return 1; }
+}
+
 int main(int argc,char** argv) {
   if(argc<2 || argc>5) {
     std::cerr<<"Usage: pi_resume <target-digits> [threads] [output-file] [checkpoint-file]\n"; return 2;
