@@ -1,27 +1,47 @@
-# PiVault Native HPC Engine
+# PiVault Native HPC Engines
 
-This is a **separate native companion** to the browser app. It is inspired by general techniques used by high-performance Pi programs—balanced Chudnovsky binary splitting, parallel task decomposition, exact large-integer arithmetic, and measured end-to-end throughput. It does not contain or call y-cruncher code.
+These are separate native companions to the static browser app. They use GMP exact integer arithmetic and do not depend on browser memory.
 
-## Build (Linux)
+## Resumable engine (recommended for large runs)
 
-Requires a C++20 compiler, GMP development headers/libraries, and pthreads.
+Build on Linux:
 
-\`\`\`bash
+```bash
 sudo apt-get install g++ libgmp-dev
-g++ -O3 -DNDEBUG -std=c++20 -pthread pi_hpc.cpp -lgmpxx -lgmp -o pi_hpc
+g++ -O3 -DNDEBUG -std=c++20 -pthread hpc/pi_resume.cpp -lgmpxx -lgmp -o pi_resume
+```
+
+Start a calculation:
+
+```bash
+./pi_resume 100000000 8 pi.txt pi.checkpoint
+```
+
+Extend the same result later:
+
+```bash
+./pi_resume 101000000 8 pi.txt pi.checkpoint
+```
+
+Arguments are `pi_resume <target-digits> [threads] [output-file] [checkpoint-file]`. The target is the total number of digits after the decimal point, not the number to add.
+
+The checkpoint stores the Chudnovsky binary-splitting triple, exact square-root remainder, and exact quotient/remainder. When extending, the engine calculates only newly required series terms, extends the square root from its saved remainder, and reuses the saved quotient remainder when the series term count is unchanged. If new terms change the series ratio, it performs a fresh exact final division. It appends only the new decimal suffix to the output file.
+
+The output is replaced through a temporary file, then the checkpoint is atomically published. Keep both `pi.txt` and `pi.checkpoint` together. If a run is interrupted after output publication but before checkpoint publication, rerunning the same target safely rebuilds the output from the last committed checkpoint.
+
+The engine prints its calculation stages, elapsed time, and peak resident memory reported by Linux. Peak RAM can be substantial at 100 million digits; use a machine with ample ECC RAM and free disk space. The engine is resumable, but it is not out-of-core: GMP working integers and the final output conversion still require RAM. It is not integrated with the browser app and cannot import the browser's IndexedDB checkpoint.
+
+## Original one-shot engine
+
+`pi_hpc.cpp` remains the one-shot benchmark baseline:
+
+```bash
+g++ -O3 -DNDEBUG -std=c++20 -pthread hpc/pi_hpc.cpp -lgmpxx -lgmp -o pi_hpc
 ./pi_hpc 100000 8 pi.txt
-\`\`\`
+```
 
-Arguments: \`pi_hpc <decimal-digits> [threads] [output-file]\`.
+Its reported rate includes calculation, square root, division, decimal conversion, and file writing. Benchmark representative sizes before making speed claims.
 
-The reported digits/second includes Chudnovsky calculation, exact square root/division, decimal conversion, and writing the output file. It is an end-to-end native benchmark, not a kernel-only rate.
+## Validation
 
-## Current scope
-
-- Exact GMP integer arithmetic.
-- Balanced Chudnovsky binary splitting.
-- Bounded recursive parallelism (the requested thread count controls task decomposition depth).
-- Decimal output written to a file.
-- A GitHub Actions smoke test checks the first 100 decimal digits.
-
-This first native version is a correctness/performance baseline, **not a trillion-digit or out-of-core engine**. It currently holds its working integers and final decimal string in RAM. It does not yet have FFT/NTT dispatch under PiVault's control, disk-backed arithmetic blocks, resumable subtree checkpoints, or browser integration. Benchmark it on representative sizes before making speed claims. The static GitHub Pages app continues using its JavaScript BigInt worker.
+GitHub Actions builds the resumable engine, checks the known 100-digit prefix, tests a same-series extension, tests an extension that adds new Chudnovsky terms, and compares the resumed output with a fresh calculation.
