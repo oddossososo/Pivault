@@ -184,7 +184,7 @@ int main(int argc,char** argv) {
       if(full.size()!=target+1 || full[0]!='3') throw std::runtime_error("Output sanity check failed.");
     } else {
       mpz_class mod; mpz_ui_pow_ui(mod.get_mpz_t(),10,added);
-      suffix=(integerAtScale%mod).get_str();
+      mpz_class suffixValue=integerAtScale%mod; suffix=suffixValue.get_str();
       if(suffix.size()<added) suffix.insert(0,added-suffix.size(),'0');
       if(suffix.size()!=added) throw std::runtime_error("Suffix length mismatch.");
     }
