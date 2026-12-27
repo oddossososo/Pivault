@@ -237,25 +237,49 @@ self.onmessage = async (event) => {
         saved.sqrtDigits === current + GUARD &&
         typeof saved.sqrtRoot === "bigint";
 
+      self.postMessage({ type: "generation-phase", phase: "sqrt", totalDigits: stageTarget });
       if (canExtendSqrt) {
-        // Extend the fixed-point square root from its previous exact floor.
-        // The old root is a lower bound; (oldRoot + 1) * factor is an upper
-        // bound, so Newton converges in very few large-integer iterations.
+        // Extend the old exact root by solving only for its small correction.
+        // If oldRadicand = oldRoot^2 + oldRemainder and factor = 10^k,
+        // newRoot = oldRoot*factor + t, where
+        // t*(2*oldRoot*factor+t) <= oldRemainder*factor^2.
+        // Since oldRemainder < 2*oldRoot+1, t < factor. This avoids
+        // constructing and square-rooting the full million-digit radicand.
         const addedDigits = stageTarget - current;
         const factor = 10n ** BigInt(addedDigits);
-        const radicand = 10005n * scale * scale;
-        let root = (saved.sqrtRoot + 1n) * factor;
-        for (;;) {
-          const next = (root + radicand / root) >> 1n;
-          if (next >= root) break;
-          root = next;
+        let oldRemainder = saved.sqrtRemainder;
+        if (typeof oldRemainder !== "bigint") {
+          // One-time compatibility path for checkpoints created before
+          // sqrtRemainder was stored.
+          const oldScale = 10n ** BigInt(current + GUARD);
+          const oldRadicand = 10005n * oldScale * oldScale;
+          oldRemainder = oldRadicand - saved.sqrtRoot * saved.sqrtRoot;
         }
-        while (root * root > radicand) root--;
-        while ((root + 1n) * (root + 1n) <= radicand) root++;
-        sqrt10005 = root;
+        if (oldRemainder < 0n || oldRemainder >= 2n * saved.sqrtRoot + 1n)
+          throw new Error("Saved square-root remainder is invalid");
+
+        const baseRoot = saved.sqrtRoot * factor;
+        const scaledRemainder = oldRemainder * factor * factor;
+        let correction = factor; // Strict upper bound for the correction.
+        for (;;) {
+          const next = (correction +
+            scaledRemainder / (2n * baseRoot + correction)) >> 1n;
+          if (next >= correction) break;
+          correction = next;
+        }
+        while (correction * (2n * baseRoot + correction) > scaledRemainder)
+          correction--;
+        while ((correction + 1n) *
+          (2n * baseRoot + correction + 1n) <= scaledRemainder)
+          correction++;
+
+        sqrt10005 = baseRoot + correction;
+        var sqrtRemainder = scaledRemainder -
+          correction * (2n * baseRoot + correction);
       } else {
-        // Legacy checkpoint or first run: seed an exact root for future extensions.
+        // First run or legacy checkpoint without a reusable root.
         sqrt10005 = isqrt(10005n * scale * scale, scale);
+        sqrtRemainder = 10005n * scale * scale - sqrt10005 * sqrt10005;
       }
 
       const sameSeries = canExtendSqrt &&
@@ -301,7 +325,7 @@ self.onmessage = async (event) => {
       const stageCheckpoint = {
         terms: baseTerms, P: combined.P, Q: combined.Q, T: combined.T,
         piDigits: stageTarget, sqrtDigits: scaleDigits, sqrtRoot: sqrt10005,
-        quotient, remainder
+        sqrtRemainder, quotient, remainder
       };
       self.postMessage({
         type: "generated-chunk",
