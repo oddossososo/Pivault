@@ -1,5 +1,143 @@
 // PiVault worker: exact Chudnovsky binary splitting + independent checks.
 // Native BigInt only. All expensive work runs off the UI thread.
+// Optional GMP/WebAssembly backend. If its generated assets are absent or
+// unsupported, the exact JavaScript BigInt worker remains the fallback.
+let wasmModulePromise = (async () => {
+  try {
+    importScripts("wasm/pi_resume.js");
+    return await createPiResumeModule({
+      noInitialRun: true,
+      noExitRuntime: true,
+      print: (line) => { wasmLastOutput = line; },
+      printErr: (line) => { wasmLastOutput = line; }
+    });
+  } catch (error) {
+    return null;
+  }
+})();
+let wasmLastOutput = "";
+
+async function readWasmFile(name) {
+  if (!navigator.storage?.getDirectory) throw new Error("OPFS unavailable");
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(name);
+  const file = await handle.getFile();
+  return new Uint8Array(await file.arrayBuffer());
+}
+async function writeWasmFile(name, bytes) {
+  if (!navigator.storage?.getDirectory) throw new Error("OPFS unavailable");
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(name, { create: true });
+  const writable = await handle.createWritable();
+  await writable.write(bytes);
+  await writable.close();
+}
+async function restoreWasmFiles(Module, m) {
+  const matchesBase = (bytes) =>
+    new TextDecoder().decode(bytes).slice(2).trimEnd() === m.baseDigits.slice(1);
+
+  // Reuse the current in-memory WASM state only when it matches the page cache.
+  // This also detects a user shrinking the cache below an older WASM checkpoint.
+  try {
+    const output = Module.FS.readFile("pi.txt");
+    Module.FS.readFile("pi.checkpoint");
+    if (matchesBase(output)) return true;
+  } catch {}
+
+  if (!navigator.storage?.getDirectory) return false;
+  try {
+    const root = await navigator.storage.getDirectory();
+    const [outputHandle, checkpointHandle] = await Promise.all([
+      root.getFileHandle("pivault-pi.txt"),
+      root.getFileHandle("pivault-pi.checkpoint")
+    ]);
+    const [outputFile, checkpointFile] = await Promise.all([
+      outputHandle.getFile(), checkpointHandle.getFile()
+    ]);
+    const output = new Uint8Array(await outputFile.arrayBuffer());
+    const checkpoint = new Uint8Array(await checkpointFile.arrayBuffer());
+    if (matchesBase(output)) {
+      Module.FS.writeFile("pi.txt", output);
+      Module.FS.writeFile("pi.checkpoint", checkpoint);
+      return true;
+    }
+  } catch {
+    // No matching OPFS checkpoint; try importing the page's current BigInt checkpoint.
+  }
+
+  const saved = m.checkpoint;
+  const validBigIntCheckpoint = m.already > 0 && saved &&
+    saved.piDigits === m.already &&
+    saved.sqrtDigits === m.already + 32 &&
+    Number.isSafeInteger(saved.terms) && saved.terms > 0 &&
+    ["P","Q","T","sqrtRoot","sqrtRemainder","quotient","remainder"]
+      .every(key => typeof saved[key] === "bigint");
+  if (!validBigIntCheckpoint) {
+    if (m.already !== 0) return false;
+    for (const path of ["pi.txt", "pi.checkpoint"]) {
+      try { Module.FS.unlink(path); } catch {}
+    }
+    return true;
+  }
+
+  const output = new TextEncoder().encode("3." + m.baseDigits.slice(1) + "\n");
+  Module.FS.writeFile("pi.txt", output);
+  try { Module.FS.unlink("pi.checkpoint"); } catch {}
+  const args = [
+    "pi.checkpoint", String(m.already), String(saved.terms),
+    String(saved.P), String(saved.Q), String(saved.T),
+    String(saved.sqrtRoot), String(saved.sqrtRemainder),
+    String(saved.quotient), String(saved.remainder)
+  ];
+  const imported = Module.ccall("pi_resume_import_state", "number",
+    Array(args.length).fill("string"), args);
+  if (imported !== 0) throw new Error("Could not import the saved BigInt checkpoint into GMP.");
+  return true;
+}
+async function persistWasmFiles(Module) {
+  const output = Module.FS.readFile("pi.txt");
+  const checkpoint = Module.FS.readFile("pi.checkpoint");
+  await Promise.all([
+    writeWasmFile("pivault-pi.txt", output),
+    writeWasmFile("pivault-pi.checkpoint", checkpoint)
+  ]);
+}
+async function generateWithWasm(Module, m, started) {
+  self.postMessage({ type: "generation-phase", phase: "compute", totalDigits: m.totalDigits });
+  const canResume = await restoreWasmFiles(Module, m);
+  if (!canResume) return false;
+  wasmLastOutput = "";
+  try {
+    Module.callMain([String(m.totalDigits), "1", "pi.txt", "pi.checkpoint"]);
+  } catch (error) {
+    if (!(error && (error.name === "ExitStatus" || error.status === 0)))
+      throw error;
+  }
+  const output = new TextDecoder().decode(Module.FS.readFile("pi.txt")).trimEnd();
+  const expectedPrefix = m.baseDigits === "3" ? "3." : "3." + m.baseDigits.slice(1);
+  if (!output.startsWith(expectedPrefix) || output.length < m.totalDigits + 2)
+    throw new Error("WASM output did not match the currently cached π prefix");
+  await persistWasmFiles(Module);
+  const suffix = output.slice(m.already + 2, m.totalDigits + 2);
+  if (suffix.length !== m.totalDigits - m.already)
+    throw new Error("WASM output length did not match the requested extension");
+  self.postMessage({
+    type: "generation-phase", phase: "saving", totalDigits: m.totalDigits
+  });
+  self.postMessage({
+    type: "generated-chunk", digits: suffix, totalDigits: m.totalDigits,
+    checkpoint: null, baseDigits: m.baseDigits, completedDigits: m.totalDigits
+  });
+  await new Promise(resolve => { resumeFrame = resolve; });
+  self.postMessage({
+    type: "generation-complete",
+    ms: performance.now() - started,
+    totalDigits: m.totalDigits,
+    backend: "GMP WebAssembly"
+  });
+  return true;
+}
+
 const GUARD = 32;
 const C3_OVER_24 = 10939058860032000n;
 const A = 13591409n;
@@ -170,6 +308,16 @@ self.onmessage = async (event) => {
   try {
     if (m.type === "generate") {
       const started = performance.now();
+      const wasmModule = await wasmModulePromise;
+      if (wasmModule) {
+        try {
+          const usedWasm = await generateWithWasm(wasmModule, m, started);
+          if (usedWasm) return;
+        } catch (wasmError) {
+          wasmModulePromise = Promise.resolve(null);
+          self.postMessage({ type: "generation-phase", phase: "compute", totalDigits: m.totalDigits });
+        }
+      }
       const totalDigits = m.totalDigits;
       if (!Number.isSafeInteger(totalDigits) || totalDigits < 1) throw new Error("Invalid precision");
       const current = m.already;

@@ -12,7 +12,7 @@ python3 -m http.server 8000
 
 Open http://localhost:8000.
 
-The browser worker uses Chudnovsky binary splitting with JavaScript BigInt. It can reuse a saved split checkpoint and extend the exact square root from its saved remainder. Browser memory, CPU time, and storage quotas remain practical limits. **Do not use the browser tab as the 100-million-digit compute environment.**
+The browser worker prefers the GMP/WebAssembly build when the Pages workflow has produced it, and falls back to the original JavaScript BigInt implementation if WASM is unavailable. The WASM worker stores its resumable GMP checkpoint and decimal output in Origin Private File System (OPFS), while the visible app continues to use its existing packed IndexedDB cache and `.pi19` export. Browser memory, CPU time, and storage quotas remain practical limits. This is a faster browser backend, not an out-of-core engine; **do not treat a browser tab as a guaranteed 100-million-digit compute environment.**
 
 ## Large calculations
 
@@ -24,4 +24,4 @@ The browser verification button performs useful independent implementation check
 
 ## Hosting
 
-The web app is static and can be hosted on GitHub Pages or any static file host. Keep `index.html`, `app.js`, and `pi-worker.js` at the same site path.
+The web app is static. GitHub Pages builds `wasm/pi_resume.js` and `wasm/pi_resume.wasm` with Emscripten and GMP before deployment. If those assets are missing, the JavaScript BigInt worker remains available. Keep `index.html`, `app.js`, `pi-worker.js`, and the generated `wasm/` directory at the same site path.
