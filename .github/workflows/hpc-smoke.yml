@@ -25,6 +25,9 @@ jobs:
       - name: Test first calculation, same-series extension, and new-term extension
         run: |
           expected='3.1415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679'
+          ./pi_resume 1 2 pi-jump.txt pi-jump.chk
+          ./pi_resume 100 2 pi-jump.txt pi-jump.chk
+          test "$(tr -d '\r\n' < pi-jump.txt)" = "$expected"
           ./pi_resume 100 2 pi-resumed.txt pi-resumed.chk
           test "$(tr -d '\r\n' < pi-resumed.txt)" = "$expected"
           ./pi_resume 101 2 pi-resumed.txt pi-resumed.chk
