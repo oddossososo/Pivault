@@ -40,7 +40,7 @@ async function restoreWasmFiles(Module, baseDigits) {
       readWasmFile("pivault-pi.txt"), readWasmFile("pivault-pi.checkpoint")
     ]);
     const outputText = new TextDecoder().decode(output);
-    const cachedDigits = outputText.replace(/^3\\./, "").trimEnd();
+    const cachedDigits = outputText.slice(2).trimEnd();
     if (cachedDigits === baseDigits.slice(1)) {
       Module.FS.writeFile("pi.txt", output);
       Module.FS.writeFile("pi.checkpoint", checkpoint);
