@@ -259,23 +259,45 @@ self.onmessage = async (event) => {
           throw new Error("Saved square-root remainder is invalid");
 
         const baseRoot = saved.sqrtRoot * factor;
-        const scaledRemainder = oldRemainder * factor * factor;
-        let correction = factor; // Strict upper bound for the correction.
-        for (;;) {
-          const next = (correction +
-            scaledRemainder / (2n * baseRoot + correction)) >> 1n;
-          if (next >= correction) break;
-          correction = next;
+        let correction;
+        let sqrtRemainder;
+        if (factor < 2n * saved.sqrtRoot) {
+          // Fast exact correction. Let U = oldRemainder*factor and
+          // q = floor(U/(2*oldRoot)). The true correction is q or q-1.
+          // The exact test q^2 <= (U - 2*oldRoot*q)*factor selects it.
+          // This needs one large division, not repeated Newton divisions,
+          // and avoids constructing oldRemainder*factor^2.
+          const scaledOldRemainder = oldRemainder * factor;
+          correction = scaledOldRemainder / (2n * saved.sqrtRoot);
+          let residual = scaledOldRemainder -
+            2n * saved.sqrtRoot * correction;
+          if (correction * correction > residual * factor) {
+            correction--;
+            residual = scaledOldRemainder -
+              2n * saved.sqrtRoot * correction;
+          }
+          sqrt10005 = baseRoot + correction;
+          sqrtRemainder = residual * factor - correction * correction;
+        } else {
+          // For unusually large extensions, retain the general exact Newton
+          // method; the one-step correction bound is not tight in this range.
+          const scaledRemainder = oldRemainder * factor * factor;
+          correction = factor;
+          for (;;) {
+            const next = (correction +
+              scaledRemainder / (2n * baseRoot + correction)) >> 1n;
+            if (next >= correction) break;
+            correction = next;
+          }
+          while (correction * (2n * baseRoot + correction) > scaledRemainder)
+            correction--;
+          while ((correction + 1n) *
+            (2n * baseRoot + correction + 1n) <= scaledRemainder)
+            correction++;
+          sqrt10005 = baseRoot + correction;
+          sqrtRemainder = scaledRemainder -
+            correction * (2n * baseRoot + correction);
         }
-        while (correction * (2n * baseRoot + correction) > scaledRemainder)
-          correction--;
-        while ((correction + 1n) *
-          (2n * baseRoot + correction + 1n) <= scaledRemainder)
-          correction++;
-
-        sqrt10005 = baseRoot + correction;
-        var sqrtRemainder = scaledRemainder -
-          correction * (2n * baseRoot + correction);
       } else {
         // First run or legacy checkpoint without a reusable root.
         sqrt10005 = isqrt(10005n * scale * scale, scale);
