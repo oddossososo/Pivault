@@ -160,10 +160,31 @@ int main(int argc,char** argv) {
       sqrtRem=radicand-root*root;
     } else {
       mpz_class factor; mpz_ui_pow_ui(factor.get_mpz_t(),10,added);
-      const mpz_class u=s.sqrtRem*factor;
-      mpz_class correction=u/(2*s.root), residual=u-2*s.root*correction;
-      if(correction*correction>residual*factor) { --correction; residual=u-2*s.root*correction; }
-      root=s.root*factor+correction; sqrtRem=residual*factor-correction*correction;
+      const mpz_class base=s.root*factor;
+      mpz_class correction,squareRemainder;
+      if(factor<2*s.root) {
+        const mpz_class u=s.sqrtRem*factor;
+        correction=u/(2*s.root);
+        mpz_class residual=u-2*s.root*correction;
+        if(correction*correction>residual*factor) {
+          --correction; residual=u-2*s.root*correction;
+        }
+        root=base+correction;
+        sqrtRem=residual*factor-correction*correction;
+      } else {
+        // Large jumps need the general exact Newton correction.
+        const mpz_class scaled=s.sqrtRem*factor*factor;
+        correction=factor;
+        for(;;) {
+          mpz_class next=(correction+scaled/(2*base+correction))>>1;
+          if(next>=correction) break;
+          correction=next;
+        }
+        while(correction*(2*base+correction)>scaled) --correction;
+        while((correction+1)*(2*base+correction+1)<=scaled) ++correction;
+        root=base+correction;
+        sqrtRem=scaled-correction*(2*base+correction);
+      }
     }
     std::cout<<"Updating exact quotient...\n";
     mpz_class quotient,divRem;
