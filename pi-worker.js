@@ -7,6 +7,7 @@ let wasmModulePromise = (async () => {
     importScripts("wasm/pi_resume.js");
     return await createPiResumeModule({
       noInitialRun: true,
+      noExitRuntime: true,
       print: (line) => { wasmLastOutput = line; },
       printErr: (line) => { wasmLastOutput = line; }
     });
@@ -17,54 +18,45 @@ let wasmModulePromise = (async () => {
 let wasmLastOutput = "";
 let wasmFilesLoaded = false;
 
-function openWasmStore() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("pivault-cache", 1);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains("digits"))
-        request.result.createObjectStore("digits");
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("WASM checkpoint database unavailable"));
-  });
+async function readWasmFile(name) {
+  if (!navigator.storage?.getDirectory) throw new Error("OPFS unavailable");
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(name);
+  const file = await handle.getFile();
+  return new Uint8Array(await file.arrayBuffer());
+}
+async function writeWasmFile(name, bytes) {
+  if (!navigator.storage?.getDirectory) throw new Error("OPFS unavailable");
+  const root = await navigator.storage.getDirectory();
+  const handle = await root.getFileHandle(name, { create: true });
+  const writable = await handle.createWritable();
+  await writable.write(bytes);
+  await writable.close();
 }
 async function restoreWasmFiles(Module, baseDigits) {
   if (wasmFilesLoaded) return;
-  const db = await openWasmStore();
   try {
-    const saved = await new Promise((resolve, reject) => {
-      const tx = db.transaction("digits", "readonly");
-      const store = tx.objectStore("digits");
-      const output = store.get("wasm-output");
-      const checkpoint = store.get("wasm-checkpoint");
-      tx.oncomplete = () => resolve({ output: output.result, checkpoint: checkpoint.result });
-      tx.onerror = () => reject(tx.error || new Error("WASM checkpoint read failed"));
-    });
-    if (saved.output && saved.checkpoint) {
-      const outputText = new TextDecoder().decode(saved.output);
-      const cachedDigits = outputText.replace(/^3\./, "").trimEnd();
-      if (cachedDigits === baseDigits.slice(1)) {
-        Module.FS.writeFile("pi.txt", new Uint8Array(saved.output));
-        Module.FS.writeFile("pi.checkpoint", new Uint8Array(saved.checkpoint));
-      }
+    const [output, checkpoint] = await Promise.all([
+      readWasmFile("pivault-pi.txt"), readWasmFile("pivault-pi.checkpoint")
+    ]);
+    const outputText = new TextDecoder().decode(output);
+    const cachedDigits = outputText.replace(/^3\\./, "").trimEnd();
+    if (cachedDigits === baseDigits.slice(1)) {
+      Module.FS.writeFile("pi.txt", output);
+      Module.FS.writeFile("pi.checkpoint", checkpoint);
     }
-    wasmFilesLoaded = true;
-  } finally { db.close(); }
+  } catch {
+    // First run, cleared OPFS, or unsupported browser: start a fresh GMP checkpoint.
+  }
+  wasmFilesLoaded = true;
 }
 async function persistWasmFiles(Module) {
   const output = Module.FS.readFile("pi.txt");
   const checkpoint = Module.FS.readFile("pi.checkpoint");
-  const db = await openWasmStore();
-  try {
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction("digits", "readwrite");
-      tx.objectStore("digits").put(output, "wasm-output");
-      tx.objectStore("digits").put(checkpoint, "wasm-checkpoint");
-      tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error || new Error("WASM checkpoint save failed"));
-      tx.onabort = () => reject(tx.error || new Error("WASM checkpoint save aborted"));
-    });
-  } finally { db.close(); }
+  await Promise.all([
+    writeWasmFile("pivault-pi.txt", output),
+    writeWasmFile("pivault-pi.checkpoint", checkpoint)
+  ]);
 }
 async function generateWithWasm(Module, m, started) {
   self.postMessage({ type: "generation-phase", phase: "compute", totalDigits: m.totalDigits });
