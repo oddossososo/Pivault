@@ -58,7 +58,7 @@ Triple split(uint64_t a,uint64_t b,std::atomic<unsigned long>& slots) {
 uint64_t parse(const char* s,const char* label) {
   try {
     size_t n=0; auto v=std::stoull(s,&n);
-    if(!s[n] || !v) throw std::runtime_error("");
+    if(s[n] != '\\0' || !v) throw std::runtime_error("");
     return static_cast<uint64_t>(v);
   } catch(...) { throw std::runtime_error(std::string("Invalid ")+label+"."); }
 }
