@@ -16,7 +16,6 @@ let wasmModulePromise = (async () => {
   }
 })();
 let wasmLastOutput = "";
-let wasmFilesLoaded = false;
 
 async function readWasmFile(name) {
   if (!navigator.storage?.getDirectory) throw new Error("OPFS unavailable");
@@ -34,7 +33,17 @@ async function writeWasmFile(name, bytes) {
   await writable.close();
 }
 async function restoreWasmFiles(Module, m) {
-  if (wasmFilesLoaded) return true;
+  const matchesBase = (bytes) =>
+    new TextDecoder().decode(bytes).slice(2).trimEnd() === m.baseDigits.slice(1);
+
+  // Reuse the current in-memory WASM state only when it matches the page cache.
+  // This also detects a user shrinking the cache below an older WASM checkpoint.
+  try {
+    const output = Module.FS.readFile("pi.txt");
+    Module.FS.readFile("pi.checkpoint");
+    if (matchesBase(output)) return true;
+  } catch {}
+
   if (!navigator.storage?.getDirectory) return false;
   try {
     const root = await navigator.storage.getDirectory();
@@ -47,15 +56,13 @@ async function restoreWasmFiles(Module, m) {
     ]);
     const output = new Uint8Array(await outputFile.arrayBuffer());
     const checkpoint = new Uint8Array(await checkpointFile.arrayBuffer());
-    const outputText = new TextDecoder().decode(output);
-    if (outputText.slice(2).trimEnd() === m.baseDigits.slice(1)) {
+    if (matchesBase(output)) {
       Module.FS.writeFile("pi.txt", output);
       Module.FS.writeFile("pi.checkpoint", checkpoint);
-      wasmFilesLoaded = true;
       return true;
     }
   } catch {
-    // No compatible OPFS checkpoint yet; try importing the app's exact BigInt checkpoint.
+    // No matching OPFS checkpoint; try importing the page's current BigInt checkpoint.
   }
 
   const saved = m.checkpoint;
@@ -65,10 +72,17 @@ async function restoreWasmFiles(Module, m) {
     Number.isSafeInteger(saved.terms) && saved.terms > 0 &&
     ["P","Q","T","sqrtRoot","sqrtRemainder","quotient","remainder"]
       .every(key => typeof saved[key] === "bigint");
-  if (!validBigIntCheckpoint) return m.already === 0;
+  if (!validBigIntCheckpoint) {
+    if (m.already !== 0) return false;
+    for (const path of ["pi.txt", "pi.checkpoint"]) {
+      try { Module.FS.unlink(path); } catch {}
+    }
+    return true;
+  }
 
   const output = new TextEncoder().encode("3." + m.baseDigits.slice(1) + "\n");
   Module.FS.writeFile("pi.txt", output);
+  try { Module.FS.unlink("pi.checkpoint"); } catch {}
   const args = [
     "pi.checkpoint", String(m.already), String(saved.terms),
     String(saved.P), String(saved.Q), String(saved.T),
@@ -78,7 +92,6 @@ async function restoreWasmFiles(Module, m) {
   const imported = Module.ccall("pi_resume_import_state", "number",
     Array(args.length).fill("string"), args);
   if (imported !== 0) throw new Error("Could not import the saved BigInt checkpoint into GMP.");
-  wasmFilesLoaded = true;
   return true;
 }
 async function persistWasmFiles(Module) {
@@ -300,7 +313,6 @@ self.onmessage = async (event) => {
         try {
           const usedWasm = await generateWithWasm(wasmModule, m, started);
           if (usedWasm) return;
-          wasmModulePromise = Promise.resolve(null);
         } catch (wasmError) {
           wasmModulePromise = Promise.resolve(null);
           self.postMessage({ type: "generation-phase", phase: "compute", totalDigits: m.totalDigits });
