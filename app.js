@@ -468,6 +468,8 @@ function getWorker() {
     } else if (m.type === "generation-phase") {
       if (m.phase === "compute")
         setStatus(`Computing ${m.totalDigits.toLocaleString()} digits with Chudnovsky binary splitting; reusing the saved checkpoint…`);
+      else if (m.phase === "sqrt")
+        setStatus(`Extending the exact square root to ${m.totalDigits.toLocaleString()} digits using the saved remainder…`);
       else if (m.phase === "saving")
         setStatus("Calculation complete. Streaming and saving digit chunks locally…");
     } else if (m.type === "generated-chunk") {
