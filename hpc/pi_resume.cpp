@@ -14,7 +14,9 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#ifndef __EMSCRIPTEN__
 #include <sys/resource.h>
+#endif
 
 namespace fs=std::filesystem;
 namespace {
@@ -42,6 +44,7 @@ Triple split(uint64_t a,uint64_t b,std::atomic<unsigned long>& slots) {
     return {p,q,t};
   }
   const uint64_t m=a+(b-a)/2;
+#ifndef __EMSCRIPTEN__
   if(b-a>=32 && reserve(slots)) {
     auto work=[&slots,a,m]() {
       try { auto v=split(a,m,slots); slots.fetch_add(1,std::memory_order_release); return v; }
@@ -53,6 +56,7 @@ Triple split(uint64_t a,uint64_t b,std::atomic<unsigned long>& slots) {
     auto right=split(m,b,slots);
     return combine(left.get(),right);
   }
+#endif
   return combine(split(a,m,slots),split(m,b,slots));
 }
 uint64_t parse(const char* s,const char* label) {
@@ -120,9 +124,11 @@ void publish(const std::string& path,const std::string& suffix,const std::string
   if(ec) throw std::runtime_error("Output publish failed: "+ec.message());
 }
 void reportPeakRss() {
+#ifndef __EMSCRIPTEN__
   rusage usage{};
   if(getrusage(RUSAGE_SELF,&usage)==0)
     std::cout<<"Peak resident memory: "<<(static_cast<uint64_t>(usage.ru_maxrss)*1024/1048576)<<" MiB (Linux ru_maxrss units)\n";
+#endif
 }
 }
 int main(int argc,char** argv) {
